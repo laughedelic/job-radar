@@ -40,6 +40,7 @@ from job_radar.platform.workspace import Inputs
 from job_radar.web.app import create_app
 from test_dashboard import PASSWORD, platform, sign_in
 from test_email_digests import config as mail_config
+from anthropic_fakes import client as fake_client, envelope
 
 
 def test_jev_payload_does_not_duplicate_instructions_and_stays_under_size_bound(platform):
@@ -58,25 +59,27 @@ def test_jev_payload_does_not_duplicate_instructions_and_stays_under_size_bound(
 
         def fake_request(stage, payload):
             captured.append(payload)
+            message = json.loads(payload["messages"][-1]["content"])
             answers = {}
-            for cid, q in payload["questions"].items():
+            for cid, q in message["questions"].items():
                 if q["type"] == "score":
                     answers[cid] = {"score": 1.5, "confidence": 0.8}
                 else:
                     answers[cid] = {"choice": "p1" if cid.endswith("__evidence") else "unknown", "confidence": 0.8}
-            return {"answers": answers}
+            return envelope({"answers": answers})
 
         run_id = store.enqueue(alice, "evaluate")
-        with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("No HTTP"))) as client:
+        with fake_client(lambda _: pytest.fail("No HTTP")) as client:
             ev = Evaluator(store, Vault(key), alice, run_id, settings, client=client)
             ev.request = fake_request
             ev.jev(state)
         payload = captured[0]
         encoded = json.dumps(payload).encode()
         assert len(encoded) < 180_000, len(encoded)
-        assert "potentially misleading" in payload["state"]["instructions"]
-        for q in payload["questions"].values():
-            assert payload["state"]["instructions"] not in q["instructions"]
+        message = json.loads(payload["messages"][-1]["content"])
+        assert "potentially misleading" in payload["system"] and "instructions" not in message["state"]
+        for q in message["questions"].values():
+            assert state["instructions"] not in q["instructions"]
 
 
 def test_partial_run_match_digest_still_delivers_when_failure_alert_cap_is_active(platform, mail_config):
@@ -91,7 +94,7 @@ def test_partial_run_match_digest_still_delivers_when_failure_alert_cap_is_activ
         r1 = store.enqueue(alice, "evaluate")
         with store.transaction():
             store.db.execute("UPDATE app_runs SET status='partial' WHERE id=?", (r1,))
-            email_digests.enqueue(store, alice, r1, settings, {"failure_code": "openrouter_credit"}, "partial")
+            email_digests.enqueue(store, alice, r1, settings, {"failure_code": "anthropic_credit"}, "partial")
         assert email_digests.process_one(store, mail_config, lambda *_: ("sent", None))
 
         # Now enqueue a partial run that BOTH hit a failure AND produced a qualifying match.
@@ -110,7 +113,7 @@ def test_partial_run_match_digest_still_delivers_when_failure_alert_cap_is_activ
         save_evaluation(store, alice, job, evaluation_key(job, settings), assessment, settings)
         with store.transaction():
             store.db.execute("UPDATE app_runs SET status='partial' WHERE id=?", (r2,))
-            email_digests.enqueue(store, alice, r2, settings, {"evaluated": 1, "failure_code": "openrouter_credit"}, "partial")
+            email_digests.enqueue(store, alice, r2, settings, {"evaluated": 1, "failure_code": "anthropic_credit"}, "partial")
         row = store.db.execute("SELECT * FROM email_deliveries WHERE run_id=?", (r2,)).fetchone()
         assert row is not None and row["failure_code"] is None
         payload = json.loads(row["payload_json"])
@@ -122,8 +125,8 @@ def test_partial_run_match_digest_still_delivers_when_failure_alert_cap_is_activ
             store.db.execute("UPDATE app_runs SET status='partial' WHERE id=?", (r3,))
             store.db.execute(
                 "INSERT INTO email_deliveries (id,user_id,run_id,recipient,payload_json,status,failure_code,created_at,updated_at) "
-                "VALUES ('queued-partial',?,?, 'alice@example.test',?,'queued','openrouter_credit','2026-11-20','2026-11-20')",
-                (alice, r3, json.dumps(payload | {"run_id": r3, "failure_code": "openrouter_credit"})),
+                "VALUES ('queued-partial',?,?, 'alice@example.test',?,'queued','anthropic_credit','2026-11-20','2026-11-20')",
+                (alice, r3, json.dumps(payload | {"run_id": r3, "failure_code": "anthropic_credit"})),
             )
         sent = []
         assert email_digests.process_one(store, mail_config, lambda _c, r: (sent.append(r["payload"]) or ("sent", None)))
@@ -191,11 +194,11 @@ def test_advanced_search_can_remove_duplicate_draft_without_index_error(platform
         assert 'name="count" value="1"' in response.text
 
 
-def test_search_suggestions_present_tolerates_historical_non_search_openrouter_models(platform):
+def test_search_suggestions_present_tolerates_historical_non_search_ai_models(platform):
     db, key, alice, _ = platform
     with Store(db) as store:
         settings = store.settings(alice)
-        historical = settings.model_copy(update={"search_generation_model": None, "openrouter_model": "deepseek/deepseek-v4-flash-0731"})
+        historical = settings.model_copy(update={"search_generation_model": None, "ai_model": "claude-haiku-5-5"})
         row = {
             "id": "historical-suggest-run",
             "status": "complete",
@@ -206,7 +209,7 @@ def test_search_suggestions_present_tolerates_historical_non_search_openrouter_m
             "preview_json": "[]",
         }
         presented = search_suggestions.present(row, settings)
-        assert presented is not None and "DeepSeek" in presented["model"]
+        assert presented is not None and presented["model"] == "Claude Opus 5.5"
 
 
 def test_manual_not_applicable_override_and_unverified_compensation_evidence_cleared(platform):
@@ -586,12 +589,12 @@ def test_reauth_is_hidden_in_normal_menus_and_removed_from_routine_settings(plat
         lambda r: httpx.Response(
             200,
             json={"data": {"limit_remaining": 5}}
-            if "openrouter" in str(r.url)
+            if "anthropic" in str(r.url)
             else {"ok": True, "result": {"id": 123, "is_bot": True, "username": "DemoBot"}},
         )
     )
     with Store(db) as store:
-        store.save_secret(alice, "openrouter", "fake-or-key", Vault(key))
+        store.save_secret(alice, "anthropic", "fake-or-key", Vault(key))
         store.save_secret(alice, "telegram", "123456:" + ("d" * 35), Vault(key))
     with TestClient(app) as client:
         csrf = sign_in(client)
@@ -614,13 +617,13 @@ def test_reauth_is_hidden_in_normal_menus_and_removed_from_routine_settings(plat
         assert 'action="/connections/telegram" method="post" data-recent-auth' not in notif_html
 
         # Routine settings succeed without re-auth even when authenticated_at=0.
-        assert client.post("/connections/check/openrouter", data={"csrf": csrf}).status_code == 200
+        assert client.post("/connections/check/anthropic", data={"csrf": csrf}).status_code == 200
         assert client.post("/connections/telegram/link", data={"csrf": csrf}).status_code == 200
-        assert client.post("/connections/ai", data={"csrf": csrf, "run_budget": "2", "monthly_budget": "20", "max_jobs": "10", "openrouter_model": "openai/gpt-6-luna", "openrouter_jev_model": "typesafe/jev-1.14", "screening": "jev", "reject_threshold": "0.8"}).status_code == 200
+        assert client.post("/connections/ai", data={"csrf": csrf, "run_budget": "2", "monthly_budget": "20", "max_jobs": "10", "ai_model": "claude-sonnet-5-5", "screening_model": "claude-haiku-5-5", "screening": "jev", "reject_threshold": "0.8"}).status_code == 200
         assert client.post("/connections/telegram", data={"csrf": csrf, "telegram_commands_enabled": "on"}).status_code == 200
 
         # High-impact actions still return 428 and reveal the no-JS inline fallback on 428.
-        blocked = client.post("/connections/credentials/openrouter", data={"csrf": csrf, "token": "new-key"})
+        blocked = client.post("/connections/credentials/anthropic", data={"csrf": csrf, "token": "new-key"})
         assert blocked.status_code == 428 and 'name="current_password"' in blocked.text
 
 

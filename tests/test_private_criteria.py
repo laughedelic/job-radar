@@ -1,7 +1,6 @@
 """Private default copies, server-owned identities and criterion automation effects."""
 import json
 
-import httpx
 from fastapi.testclient import TestClient
 
 from job_radar.platform.evaluation import Evaluator, context, evaluation_key
@@ -10,6 +9,7 @@ from job_radar.platform.security import Vault
 from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in, fake_text
+from anthropic_fakes import client as fake_client
 
 
 def custom_form(csrf, **updates):
@@ -244,8 +244,8 @@ def test_type_meanings_match_scoring_and_disabled_criteria_do_not_enter_ai(platf
                 assert {req.id,label.id}=={c['id'] for c in prompt['criteria']}
                 called.append(1);return fake_text(request)
             settings.screening='llm';store.save_settings(alice,settings)
-            store.save_secret(alice,'openrouter','synthetic-only',Vault(key))
+            store.save_secret(alice,'anthropic','synthetic-only',Vault(key))
             run=store.enqueue(alice,'evaluate');store.claim()
-            with httpx.Client(transport=httpx.MockTransport(inspect)) as transport:
+            with fake_client(inspect) as transport:
                 Evaluator(store,Vault(key),alice,run,settings,client=transport).text(context(job,settings))
             assert called==[1]

@@ -200,13 +200,13 @@ def test_google_only_security_confirmation_checks_linked_identity_and_rotates(go
         with Store(platform[0]) as store,store.db:
             user=store.session(client.cookies['jr_session']);uid=user['id'];csrf=user['csrf']
             store.db.execute('UPDATE session_devices SET authenticated_at=? WHERE user_id=?',(time.time()-1000,uid))
-        response=client.post('/connections/credentials/openrouter',data={'csrf':csrf,'token':'fake-secret'})
+        response=client.post('/connections/credentials/anthropic',data={'csrf':csrf,'token':'fake-secret'})
         assert response.status_code==428 and 'Confirm with Google' in response.text and 'name="current_password"' not in response.text
         old=client.cookies['jr_session']
         state=begin(client,fixture,csrf,action='confirm',next='/connections')
         response=finish(client,state)
         assert response.url.path=='/connections' and client.cookies['jr_session']!=old
-        assert client.post('/connections/credentials/openrouter',data={'csrf':csrf,'token':'fake-secret'}).status_code==200
+        assert client.post('/connections/credentials/anthropic',data={'csrf':csrf,'token':'fake-secret'}).status_code==200
         assert client.post('/account/password',data={'csrf':csrf,'password':PASSWORD}).url.path=='/login'
         csrf=sign_in(client,fixture['email'])
         assert client.post('/account/google/unlink',data={'csrf':csrf}).url.path=='/login'
@@ -389,7 +389,7 @@ def test_verified_password_user_can_sign_in_directly_with_google(google_app,plat
         with store.db:store.db.execute('UPDATE users SET email=?,email_verified_at=? WHERE id=?',(email,'original-proof',alice))
         before=dict(store.db.execute('SELECT * FROM users WHERE id=?',(alice,)).fetchone())
         settings=store.settings(alice).model_dump_json()
-        store.save_secret(alice,'openrouter','synthetic-preserved-credential',app.state.vault)
+        store.save_secret(alice,'anthropic','synthetic-preserved-credential',app.state.vault)
         old_session=sessions.issue(store,alice,True)
     with TestClient(app,base_url='https://testserver') as client:
         state=begin(client,fixture,next='/searches',remember='on')
@@ -401,7 +401,7 @@ def test_verified_password_user_can_sign_in_directly_with_google(google_app,plat
             assert dict(store.db.execute('SELECT * FROM users WHERE id=?',(alice,)).fetchone())==before
             assert store.db.execute('SELECT count(*) FROM users').fetchone()[0]==2
             assert store.settings(alice).model_dump_json()==settings
-            assert store.secret(alice,'openrouter',app.state.vault)=='synthetic-preserved-credential'
+            assert store.secret(alice,'anthropic',app.state.vault)=='synthetic-preserved-credential'
             assert store.db.execute('SELECT subject FROM google_identities WHERE user_id=?',(alice,)).fetchone()[0]==fixture['sub']
             assert password_matches(before['password_hash'],PASSWORD)
         csrf=client.get('/account').text.split('name="csrf" value="')[1].split('"')[0]

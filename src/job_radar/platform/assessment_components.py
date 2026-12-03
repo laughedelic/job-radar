@@ -57,6 +57,6 @@ def jev_component(answers, key):
             raise ValueError('Invalid confidence')
         return BenefitFlag(value=value, confidence=min(confidences),
             evidence=[support['choice']] if support.get('choice') else [],
-            reason='Jev interpretation of the cited posting passage; confirm any eligibility conditions.'), False
+            reason='Screening interpretation of the cited posting passage; confirm any eligibility conditions.'), False
     except (KeyError, ValueError, TypeError, AttributeError):
         return BenefitFlag(), True

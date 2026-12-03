@@ -17,6 +17,8 @@ from job_radar.platform.store import Store
 from job_radar.storage import repository
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in, PASSWORD
+from anthropic_fakes import API_KEY, error
+import httpx2
 
 FAKE_BOT='123456:'+('a'*35)
 
@@ -71,21 +73,22 @@ def test_explicit_key_checks_make_metadata_requests_only_and_discard_upstream_te
     calls=[]
     def transport(request):
         calls.append((request.method,request.url.host,request.url.path))
-        return httpx.Response(200,json={'data':{'label':'upstream-key-label-must-not-appear','limit_remaining':1}})
-    app.state.connection_transport=httpx.MockTransport(transport)
+        return httpx2.Response(200,json={'data':[{'type':'model','id':'claude-sonnet-5-5','display_name':'upstream-key-label-must-not-appear','created_at':'2026-01-01T00:00:00Z'}],
+                                         'has_more':False,'first_id':None,'last_id':None})
+    app.state.anthropic_transport=httpx2.MockTransport(transport)
     with TestClient(app) as client:
         csrf=sign_in(client)
-        client.post('/connections/credentials/openrouter',data={'csrf':csrf,'token':'fake-provider-key'})
+        client.post('/connections/credentials/anthropic',data={'csrf':csrf,'token':API_KEY})
         assert not calls
         assert 'Saved · not verified' in client.get('/connections').text
-        response=client.post('/connections/check/openrouter',data={'csrf':csrf})
+        response=client.post('/connections/check/anthropic',data={'csrf':csrf})
         assert response.status_code==200 and 'Key checked' in response.text
         assert 'upstream-key-label-must-not-appear' not in response.text
-        assert calls==[('GET','openrouter.ai','/api/v1/key')]
-        client.post('/connections/credentials/openrouter',data={'csrf':csrf,'token':''})
+        assert calls==[('GET','api.anthropic.com','/v1/models')]
+        client.post('/connections/credentials/anthropic',data={'csrf':csrf,'token':''})
         assert 'Key checked' in client.get('/connections').text
-        app.state.connection_transport=httpx.MockTransport(lambda r:httpx.Response(401,text='private-provider-error-text'))
-        response=client.post('/connections/check/openrouter',data={'csrf':csrf})
+        app.state.anthropic_transport=httpx2.MockTransport(lambda r:error(401,'authentication_error'))
+        response=client.post('/connections/check/anthropic',data={'csrf':csrf})
         assert 'Key not accepted' in response.text and 'private-provider-error-text' not in response.text
         with Store(db) as store:
             assert not store.db.execute('SELECT 1 FROM usage_ledger').fetchone()
@@ -187,8 +190,8 @@ def test_metadata_checks_tolerate_malformed_bounded_responses_without_retry(body
     calls=[]
     def respond(request):
         calls.append(request)
-        return httpx.Response(200,content=body,headers=headers)
-    result=asyncio.run(connections.check('openrouter','fake-key',httpx.MockTransport(respond)))
+        return httpx2.Response(200,content=body,headers=headers|{'Content-Type':'application/json'})
+    result=asyncio.run(connections.check('anthropic',API_KEY,httpx2.MockTransport(respond)))
     assert result=={'status':'unavailable'} and len(calls)==1
 
 
@@ -272,7 +275,7 @@ def test_pending_link_reports_listener_errors_and_can_be_cancelled(platform,erro
 
 def test_metadata_check_has_total_deadline_and_closes_slow_stream(monkeypatch):
     closed=[]
-    class SlowStream(httpx.AsyncByteStream):
+    class SlowStream(httpx2.AsyncByteStream):
         async def __aiter__(self):
             yield b'{'
             await asyncio.sleep(1)
@@ -280,7 +283,7 @@ def test_metadata_check_has_total_deadline_and_closes_slow_stream(monkeypatch):
         async def aclose(self):
             closed.append(True)
     monkeypatch.setattr(connections,'TOTAL_TIMEOUT',.01)
-    result=asyncio.run(connections.check('openrouter','fake-key',httpx.MockTransport(lambda request:httpx.Response(200,stream=SlowStream()))))
+    result=asyncio.run(connections.check('anthropic',API_KEY,httpx2.MockTransport(lambda request:httpx2.Response(200,stream=SlowStream()))))
     assert result=={'status':'unavailable'} and closed==[True]
 
 

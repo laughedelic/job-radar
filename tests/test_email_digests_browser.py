@@ -149,7 +149,7 @@ def test_notification_layout_and_website_only(browser_factory, browser_artifacts
             page.locator('.settings-tabs a[href="/connections?section=keys"]').click()
             expect(page.locator('#unsaved-dialog')).to_be_visible()
             page.locator('[data-unsaved-save]').click()
-            expect(page.get_by_role('heading', name='OpenRouter', exact=True)).to_be_visible()
+            expect(page.get_by_role('heading', name='Anthropic', exact=True)).to_be_visible()
             with Store(db) as store:
                 assert store.settings(alice).telegram_commands_enabled
                 assert not store.settings(alice).email_enabled and not store.settings(alice).telegram_enabled

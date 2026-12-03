@@ -1,0 +1,16 @@
+{
+  "name": "job-radar-cloudflare",
+  "private": true,
+  "description": "Cloudflare Worker that runs the Job Radar container on demand",
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "check": "wrangler types && tsc --noEmit",
+    "logs": "wrangler tail"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "wrangler": "4.165.0"
+  }
+}

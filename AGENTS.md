@@ -4,8 +4,8 @@
 
 - Single CV-backed dashboard contract ([0068](docs/adr/0068-prelaunch-current-contract-and-schema.md)): one CV-backed profile/settings representation (`snapshot_version: 1`), one `simple_destinations` model, shared working/posting languages, known-evidence Match ranking and clean pre-launch SQLite baseline (`001_prelaunch.sql` + forward-only migrations).
 - Historical pre-baseline or unversioned populated databases fail closed on open — never reset them automatically. The legacy Germany engineering CLI (`config.Profile`, deterministic classifier) remains independent.
-- Scope: vacancy discovery/persistence through freehire, multi-user authenticated FastAPI/Jinja2/SQLite dashboard, configurable criteria/weights, account-owned encrypted OpenRouter/Telegram credentials, budgeted Jev → Luna evaluation, plain company/position notes, manual/external application tracking, and optional email/Telegram digests & bot commands.
-- Out of scope (never add): automatic job applications, company web research/OpenRouter web tools, web crawlers, company-level AI scoring, CDNs or a frontend build pipeline.
+- Scope: vacancy discovery/persistence through freehire, multi-user authenticated FastAPI/Jinja2/SQLite dashboard, configurable criteria/weights, account-owned encrypted Anthropic/Telegram credentials, budgeted Jev → Luna evaluation, plain company/position notes, manual/external application tracking, and optional email/Telegram digests & bot commands.
+- Out of scope (never add): automatic job applications, company web research/Anthropic web tools, web crawlers, company-level AI scoring, CDNs or a frontend build pipeline.
 - Live SQLite tables, ownership and erasure boundaries are documented in [docs/schema-inventory.md](docs/schema-inventory.md) (checked in CI via `scripts/schema_inventory.py --check`).
 
 ## Branches, commits, reviews & deployment
@@ -58,7 +58,7 @@ RUN_LIVE_API=1 uv run pytest -q -m live
 | --- | --- | --- |
 | CLI & legacy pipeline | `src/job_radar/cli.py`, `config.py`, `models.py`, `api/`, `ingestion/`, `filtering/`, `reporting/` | Entry point, Germany engineering CLI, freehire client, normalization, deterministic classifier, reports. |
 | Persistence | `src/job_radar/storage/repository.py`, `storage/migrations/`, `platform/store.py` | SQLite lifecycle, forward-only migrations (`001_prelaunch.sql`+), transactional store, queues, cost reservations. |
-| Domain services | `src/job_radar/platform/` | Auth/sessions/OAuth, CV sandbox IPC, profile/locations/search setup, OpenRouter evaluation/queue, tracking, notes, worker, schedules, email, Telegram. |
+| Domain services | `src/job_radar/platform/` | Auth/sessions/OAuth, CV sandbox IPC, profile/locations/search setup, Anthropic evaluation/queue, tracking, notes, worker, schedules, email, Telegram. |
 | Web dashboard | `src/job_radar/web/` (`app.py`, `*_routes.py`, `templates/`, `static/`), `visuals/` | Server-rendered FastAPI/Jinja2 dashboard, local CSS/fonts/icons, progressive-enhancement JS, visual guide. |
 | Containers & CI | `compose.yaml`, `compose.public.yaml`, `compose.development.yaml`, `Dockerfile`, `scripts/`, `.github/workflows/` | Unprivileged `web`/`worker`/networkless `cv-parser` services, dev stacks, CI checks, production deploy trigger. |
 | Docs, tests & config | `docs/`, `tests/`, `config/`, `reports/` | User guides, ADRs (`0001`+), schema inventory, offline/browser/benchmark tests, legacy YAML defaults, dated evidence. |
@@ -71,7 +71,7 @@ Before modifying a subsystem, read its current-state invariant guide:
 | --- | --- |
 | Auth, registration, Google OAuth, sessions, recovery, erasure, secrets, admin ops, `.env` bootstrap | [docs/agents/auth-and-security.md](docs/agents/auth-and-security.md) |
 | CV upload/sandbox, profile tabs, destinations/languages, search setup, presets, Sol generation, discovery | [docs/agents/profile-and-search.md](docs/agents/profile-and-search.md) |
-| OpenRouter/Jev→Luna evaluation, semantic caches, criteria/weights/Match, queue, retries, tracking, `/track`, notes, exports | [docs/agents/evaluation-and-tracking.md](docs/agents/evaluation-and-tracking.md) |
+| Anthropic screening→text evaluation, semantic caches, criteria/weights/Match, queue, retries, tracking, `/track`, notes, exports | [docs/agents/evaluation-and-tracking.md](docs/agents/evaluation-and-tracking.md) |
 | Single durable worker, schedules/execution choice, SMTP/email digests, unsubscribe, Telegram digests/bot, failure alerts | [docs/agents/notifications-and-worker.md](docs/agents/notifications-and-worker.md) |
 | Templates, CSS/palette/fonts, controls, copy, Overview/Inbox/Tracking layout, progressive navigation, CV/switch JS | [docs/agents/web-and-ui.md](docs/agents/web-and-ui.md) |
 | Legacy Germany engineering CLI, freehire `/api/v1/agent/jobs/search` client, normalization, deterministic classifier | [docs/agents/legacy-cli.md](docs/agents/legacy-cli.md) |

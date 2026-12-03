@@ -35,7 +35,7 @@ def install(app, forms,db_path,vault,render,auth,recent_auth,read_page):
         if ident and not suggestion:raise HTTPException(404,'Suggestions not found')
         setup=store.db.execute('SELECT setup_complete FROM workspace_state WHERE user_id=?',(user_id,)).fetchone()
         checklist=customization_checklist(settings,search_suggestions.get(store,user_id,generated=True),
-            has_key='openrouter' in store.secret_status(user_id),
+            has_key='anthropic' in store.secret_status(user_id),
             budget_available=settings.run_budget>0 and store.spending(user_id)<settings.monthly_budget,
             setup_complete=not setup or bool(setup[0]))
         initialized=store.search_initialized(user_id)

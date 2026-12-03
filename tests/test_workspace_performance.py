@@ -167,7 +167,7 @@ def test_reused_view_rechecks_clock_age_and_live_billing(platform,monkeypatch):
         clock-=timedelta(days=1)
         job=dict(store.db.execute('SELECT * FROM jobs').fetchone())
         run=store.enqueue(alice,'evaluate')
-        ledger=store.reserve(alice,run,'openrouter',.01,settings,attempt=(job['id'],'text',evaluation_key(job,settings)))
+        ledger=store.reserve(alice,run,'anthropic',.01,settings,attempt=(job['id'],'text',evaluation_key(job,settings)))
         assert inbox(store,alice,baselines=cache,full=False)[0]['retry_reason']=='billing_uncertain'
         store.settle(ledger,.005,1,1)
         monkeypatch.setattr(attempts.time,'time',lambda:clock.timestamp())

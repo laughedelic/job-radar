@@ -15,6 +15,7 @@ from test_browser import dashboard_server
 from test_dashboard import PASSWORD, empty_platform, platform
 from test_cv_profiles import parser
 from test_search_suggestions import prepare, response, source_factory
+from anthropic_fakes import client as fake_client
 
 
 @pytest.mark.browser
@@ -255,7 +256,7 @@ def test_suggestion_generate_preview_edit_and_apply(browser_factory, browser_art
         page.locator('main').screenshot(path=str(captures/f'setup-{width}.png'))
         page.get_by_role('button', name=re.compile('Generate from profile|Regenerate from profile'), exact=True).click()
         expect(page.get_by_text('Waiting for worker', exact=True)).to_be_visible()
-        with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda _: response())) as client:
+        with Store(db) as store, fake_client(lambda _: response()) as client:
             assert execute_run(store, Vault(key), store.claim(), client=client) == 'complete'
             assert store.settings(alice).searches==active_queries
         if not javascript: page.reload()
@@ -351,7 +352,7 @@ def test_initial_search_checklist_links_completion_and_read_only_states(browser_
         expect(page.get_by_text('4/5 required ready', exact=True)).to_be_visible()
         expect(button).to_be_disabled()
         page.locator('[data-setup-part="connection"] a').click()
-        card = page.locator('.connection-card').filter(has=page.get_by_role('heading', name='OpenRouter', exact=True))
+        card = page.locator('.connection-card').filter(has=page.get_by_role('heading', name='Anthropic', exact=True))
         card.get_by_label('API key', exact=True).fill('synthetic-credential-only')
         card.get_by_role('button', name='Save securely', exact=True).click()
         expect(page.get_by_text('Changes saved.', exact=True)).to_be_visible()

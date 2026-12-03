@@ -175,14 +175,14 @@ def test_reauth_popup_handles_password_and_google_only_accounts(browser_factory,
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_be_hidden()
         with Store(db) as store:
-            before_secret = store.secret_status(alice).get('openrouter')
+            before_secret = store.secret_status(alice).get('anthropic')
         or_card.get_by_role('button', name='Save securely', exact=True).click()
         expect(dialog).to_be_visible()
         dialog.get_by_label('Current password', exact=True).fill(PASSWORD)
         submit_native(page, dialog.get_by_role('button', name='Confirm & continue', exact=True))
         expect(page.get_by_text('Changes saved.', exact=True)).to_be_visible()
         with Store(db) as store:
-            assert store.secret_status(alice).get('openrouter') != before_secret
+            assert store.secret_status(alice).get('anthropic') != before_secret
         page.close()
 
         # 2) Google-only account: popup shows "Continue with Google →" and no password field.

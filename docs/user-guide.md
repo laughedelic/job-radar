@@ -14,11 +14,11 @@ Open **Overview** after signing in. Its setup checklist guides you through the r
 ## 2. Connectors, budget & execution
 
 - **Connectors** (`/connections`):
-  - **API keys** (`/connections?section=keys`): Save your encrypted OpenRouter API key (with a spending limit set in OpenRouter too) and optional freehire token.
+  - **API keys** (`/connections?section=keys`): Save your encrypted Anthropic API key from [platform.claude.com/settings/keys](https://platform.claude.com/settings/keys) (with a spending limit set in the Claude Console too) and optional freehire token.
   - **Notifications** (`/connections?section=notifications`): Enable email digests, connect Telegram (via the admin-configured shared bot, or your own personal bot under **Advanced setup**), toggle bot commands, and configure shared digest filters (minimum match score, max jobs per digest, and whether to include `Needs human review`), or choose **Keep website only**.
 - **Budget** (`/budget`): View current monthly spend (reported + held reservations) and configure hard per-run and monthly USD caps.
 - **Collection** (`/evaluation`): Configure per-run evaluation cap, base postings fetched per query, unused-quota redistribution, and older-job evaluation share.
-- **AI evaluation** (`/evaluation?section=ai`): Choose first-pass screening (`Jev screening & ratings` two-pass default, `Existing rules + optional text assessment`, or `Selected text model in one pass`), text model (`GPT-6 Luna` default), summaries toggle, and AI mismatch confidence threshold.
+- **AI evaluation** (`/evaluation?section=ai`): Choose first-pass screening (`Quick screening & ratings` two-pass default with Claude Haiku 5.5, `Existing rules + optional text assessment`, or `Selected text model in one pass`), text model (Claude Sonnet 5.5 default), summaries toggle, and AI mismatch confidence threshold.
 - **Schedule** (`/schedule`): Choose **Manual only** or **Automatic** (every N hours/days). Automatic schedules activate after you confirm the first run on Overview.
 - **Runs** (`/runs`): Manually start **Run full pipeline**, **Collect positions**, **Evaluate stored jobs**, or **Send available digest**, trigger explicit re-evaluations after settings or posting changes, and inspect run, delivery, and AI usage history.
 

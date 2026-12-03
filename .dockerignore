@@ -16,3 +16,8 @@ visuals
 .env.*
 dist
 .development
+cloudflare/node_modules
+cloudflare/.wrangler
+cloudflare/worker-configuration.d.ts
+cloudflare/.secrets.env
+cloudflare/.dev.vars*

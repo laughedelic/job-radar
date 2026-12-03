@@ -3,8 +3,8 @@ import time
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from job_radar.platform.provider_protocol import (
-    CODES as PROVIDER_CODES, ERROR_REASONS as PROVIDER_ERROR_REASONS,
-    LIMIT_SOURCES as PROVIDER_LIMIT_SOURCES, PARSE_ERRORS as PROVIDER_PARSE_ERRORS,
+    CODES as PROVIDER_CODES, ERROR_CODES as PROVIDER_ERROR_CODES,
+    ERROR_TYPES as PROVIDER_ERROR_TYPES, PARSE_ERRORS as PROVIDER_PARSE_ERRORS,
     SCOPES as PROVIDER_SCOPES)
 from job_radar.platform.run_execution import estimate_work
 from job_radar.platform.store import Store
@@ -136,7 +136,7 @@ def install(app, auth, db_path, forms, read_page, render):
                       pages=max(1, (len(results)+23)//24), deliveries=deliveries,email_deliveries=email_deliveries,email_errors=email_digests.ERRORS,emailing=any(d["status"] in {"queued","sending"} for d in email_deliveries), original_run=original_run,
                       collection=collection, provider_requests=provider_requests, provider_codes=PROVIDER_CODES, provider_scopes=PROVIDER_SCOPES,
                       assessment_events=assessment_events, unresolved_assessments=sum(e['unresolved'] for e in assessment_events),
-                      provider_limit_sources=PROVIDER_LIMIT_SOURCES, provider_error_reasons=PROVIDER_ERROR_REASONS,
+                      provider_error_types=PROVIDER_ERROR_TYPES, provider_error_codes=PROVIDER_ERROR_CODES,
                       provider_parse_errors=PROVIDER_PARSE_ERRORS,
                       criteria={c["id"]: c for c in historical.get("criteria", []) if isinstance(c, dict) and isinstance(c.get("id"), str)})
 

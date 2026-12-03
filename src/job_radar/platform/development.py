@@ -14,12 +14,12 @@ from job_radar.platform.store import Store
 from job_radar.storage.repository import now
 
 SECRET_FIELDS = {
-    "TEST_OPENROUTER_API_KEY": "openrouter", "TEST_TELEGRAM_BOT_TOKEN": "telegram",
+    "TEST_ANTHROPIC_API_KEY": "anthropic", "TEST_TELEGRAM_BOT_TOKEN": "telegram",
     "TEST_FREEHIRE_API_TOKEN": "freehire",
 }
 SETTING_FIELDS = {
     "TEST_SCREENING": "screening",
-    "TEST_LLM_MODEL": "openrouter_model", "TEST_JEV_MODEL": "openrouter_jev_model",
+    "TEST_LLM_MODEL": "ai_model", "TEST_SCREENING_MODEL": "screening_model",
     "TEST_TELEGRAM_CHAT_ID": "telegram_chat", "TEST_RUN_BUDGET": "run_budget",
     "TEST_MONTHLY_BUDGET": "monthly_budget", "TEST_MAX_JOBS": "max_jobs",
 }

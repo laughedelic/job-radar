@@ -653,7 +653,7 @@ def detect_alerts(
             "meta": {"queues": auth_issues},
         }
 
-    # 6. Systemic upstream outage (>= 2 distinct users hitting collection_error, provider_error, or openrouter_rate in 30m)
+    # 6. Systemic upstream outage (>= 2 distinct users hitting collection_error, provider_error, or anthropic_rate in 30m)
     if _table_exists(db, "app_runs"):
         cutoff_30m = datetime.fromtimestamp(stamp - 1800, UTC).isoformat()
         per_code_users: dict[str, set[str]] = {}
@@ -662,7 +662,7 @@ def detect_alerts(
                 fcode = json.loads(row["progress_json"] or "{}").get("failure_code")
             except json.JSONDecodeError:
                 fcode = None
-            if fcode in {"collection_error", "provider_error", "openrouter_rate"}:
+            if fcode in {"collection_error", "provider_error", "anthropic_rate"}:
                 per_code_users.setdefault(fcode, set()).add(row["user_id"])
         for fcode, users in per_code_users.items():
             if len(users) >= 2:

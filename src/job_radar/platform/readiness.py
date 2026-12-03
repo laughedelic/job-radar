@@ -31,7 +31,7 @@ def configuration(store, user_id, settings, schedule):
         'cv': settings.cv_context is not None,
         'target-role': len(settings.target_roles.strip()) >= 3 and profile_saved,
         'search-plan': store.search_initialized(user_id),
-        'openrouter': not paid or 'openrouter' in credentials and checks.get('openrouter') not in unusable,
+        'anthropic': not paid or 'anthropic' in credentials and checks.get('anthropic') not in unusable,
         'budget': not paid or settings.run_budget > 0 and store.spending(user_id) < settings.monthly_budget,
         'notifications': notifications_chosen and notifications_channels_ok,
         'telegram-commands': telegram_commands_ok,
