@@ -32,7 +32,7 @@ def test_secret_validation_and_bot_invalid_url_isolation(platform):
         with pytest.raises(ValueError):
             vault.encrypt(alice, "telegram", bad)
     with pytest.raises(ValueError):
-        vault.encrypt(alice, "openrouter", "sk-or-bad\nheader")
+        vault.encrypt(alice, "anthropic", "sk-or-bad\nheader")
 
     # Web credential route rejects invalid Telegram bot token format before saving.
     app = create_app(db, key)

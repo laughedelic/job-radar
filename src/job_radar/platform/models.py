@@ -4,7 +4,9 @@ from typing import Literal
 from zoneinfo import available_timezones
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, ValidationInfo, field_validator, model_validator
-from job_radar.platform.providers import OPENROUTER_MODELS, OPENROUTER_JEV_MODELS
+from job_radar.platform.providers import (
+    DEFAULT_SCREENING_MODEL, DEFAULT_TEXT_MODEL, SCREENING_MODELS, SEARCH_MODELS, TEXT_MODELS,
+)
 from job_radar.platform.discovery import DiscoverySearch
 from job_radar.platform.search_preferences import SearchPreferences, filtering_context
 from job_radar.platform.cv_contract import CVSnapshot
@@ -128,14 +130,16 @@ class Settings(BaseModel):
     criteria: list[Criterion] = Field(default_factory=default_criteria, max_length=30)
     screening: Literal["rules", "jev", "llm"] = "jev"
     summaries: bool = True
-    openrouter_model: str = "openai/gpt-6-luna"
-    openrouter_reasoning: Literal["none", "low"] = "low"
+    # Claude model for full assessments and briefs.
+    ai_model: str = DEFAULT_TEXT_MODEL
+    ai_effort: Literal["low", "medium", "high"] = "low"
     # Frozen generation intents only; ordinary account forms never set this.
-    # None preserves historical suggestion snapshots using openrouter_model.
-    search_generation_model: Literal["openai/gpt-6-luna", "openai/gpt-6.2-sol"] | None = None
-    openrouter_jev_model: str = "typesafe/jev-1.14"
-    run_budget: float = Field(default=.5, ge=0, le=100)
-    monthly_budget: float = Field(default=5, ge=0, le=1000)
+    # None means the reviewed default search-generation model.
+    search_generation_model: str | None = None
+    # Claude model for the preliminary multiple-choice rubric screening.
+    screening_model: str = DEFAULT_SCREENING_MODEL
+    run_budget: float = Field(default=2, ge=0, le=100)
+    monthly_budget: float = Field(default=20, ge=0, le=1000)
     max_jobs: int = Field(default=30, ge=1, le=500)
     collection_limit: int = Field(default=10, ge=1, le=100)
     redistribute_collection_quota: bool = True
@@ -189,8 +193,9 @@ class Settings(BaseModel):
         if "employment_fit" not in ids and {"location", "engineering_role"} <= ids and len(upgraded) < 30:
             upgraded.append(next(c for c in default_criteria() if c.id == "employment_fit"))
         self.criteria = upgraded
-        if self.openrouter_model not in OPENROUTER_MODELS or self.openrouter_jev_model not in OPENROUTER_JEV_MODELS:
-            raise ValueError("Choose a supported OpenRouter model")
+        if (self.ai_model not in TEXT_MODELS or self.screening_model not in SCREENING_MODELS
+                or self.search_generation_model is not None and self.search_generation_model not in SEARCH_MODELS):
+            raise ValueError("Choose a supported Claude model")
         if len({c.id for c in self.criteria}) != len(self.criteria):
             raise ValueError("Criterion IDs must be unique")
         if self.queue_fresh_days > self.queue_max_age_days:
@@ -210,10 +215,10 @@ class Settings(BaseModel):
             'background', 'additional_skills', 'target_roles', 'work_preferences',
             'filtering_notes', 'education', 'country', 'salary_min', 'currency',
             'product_anti_interests', 'screening', 'summaries',
-            'openrouter_model', 'openrouter_jev_model',
+            'ai_model', 'screening_model',
         })
-        if self.openrouter_reasoning != 'low':
-            result['openrouter_reasoning'] = self.openrouter_reasoning
+        if self.ai_effort != 'low':
+            result['ai_effort'] = self.ai_effort
         if self.cv_context:
             result['cv_text_hash'] = self.cv_context.text_hash
         result['work_preferences_structured'] = filtering_context(self)

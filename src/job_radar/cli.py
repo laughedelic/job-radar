@@ -63,6 +63,8 @@ def parser():
     first.add_argument('email')
     first.add_argument('--origin',required=True)
     first.add_argument('--output',required=True)
+    commands.add_parser("activity", help="Print whether queued or scheduled work needs the app awake (JSON, read-only)")
+    commands.add_parser("provision-admin", help="Create the first administrator from JOB_RADAR_ADMIN_EMAIL/JOB_RADAR_ADMIN_PASSWORD (managed hosts)")
     bootstrap = commands.add_parser("bootstrap-test-user", help="Provision an isolated development account from a private .env")
     bootstrap.add_argument("--env-file", default=".env")
     diag = commands.add_parser("diagnose", help="Read-only system health and sanitized log summary")
@@ -130,6 +132,20 @@ def main(argv=None):
                 print(diagnostics.format_markdown(report), end="")
             else:
                 print(json.dumps(report, indent=2, ensure_ascii=True))
+            return 0
+        if args.command == "activity":
+            from job_radar.platform.activity import activity
+            print(json.dumps(activity(args.db), ensure_ascii=True))
+            return 0
+        if args.command == "provision-admin":
+            from job_radar.platform.provisioning import provision_admin
+            email = os.getenv("JOB_RADAR_ADMIN_EMAIL", "").strip()
+            if not email:
+                raise ValueError("JOB_RADAR_ADMIN_EMAIL is not set")
+            result = provision_admin(args.db, args.master_key_file, email,
+                                     os.getenv("JOB_RADAR_ADMIN_PASSWORD") or None,
+                                     os.getenv("ANTHROPIC_API_KEY") or None)
+            print(json.dumps(result, ensure_ascii=True))
             return 0
         if args.command == "bootstrap-test-user":
             from job_radar.platform.development import bootstrap_test_user

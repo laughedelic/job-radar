@@ -23,6 +23,7 @@ from job_radar.web.opportunities import triage_reasons
 from job_radar.web.setup import collection_preferences_detail
 from test_dashboard import platform, sign_in
 from test_discovery_preferences import options_form
+from anthropic_fakes import client as fake_client, envelope
 
 
 def test_shared_employment_types_override_all_active_searches_and_collection(platform, payload):
@@ -108,19 +109,19 @@ def test_employment_fit_is_dormant_until_configured_and_mismatches_limited_contr
             Finding(criterion_id='technical_fit', value=8, confidence=0.9, evidence=['p1']),
         ]
 
-    checked = validated(Assessment(findings=make_findings('unmet', 'Advertised as a 1-year fixed-term contract.'), provider='jev+openrouter', stage='complete'), restricted, state['passages'])
+    checked = validated(Assessment(findings=make_findings('unmet', 'Advertised as a 1-year fixed-term contract.'), provider='jev+anthropic', stage='complete'), restricted, state['passages'])
     rank = score(checked.model_dump(), restricted)
     assert rank['status'] == 'excluded' and rank['unmet'] == ['Employment & duration fit']
     reasons = triage_reasons({'state': 'new', 'pending': False, 'ranking': rank, 'assessment': checked.model_dump()}, restricted)
     assert reasons == [{'label': 'Employment & duration fit', 'detail': 'Advertised as a 1-year fixed-term contract.'}]
 
     # Silent permanent posting -> not_applicable -> match (no review noise).
-    checked_na = validated(Assessment(findings=make_findings('not_applicable'), provider='jev+openrouter', stage='complete'), restricted, state['passages'])
+    checked_na = validated(Assessment(findings=make_findings('not_applicable'), provider='jev+anthropic', stage='complete'), restricted, state['passages'])
     assert score(checked_na.model_dump(), restricted)['status'] == 'match'
 
     # Truncated posting cannot use not_applicable.
     truncated_passages = context(row | {'description': 'Backend role...'}, restricted)['passages']
-    checked_trunc = validated(Assessment(findings=make_findings('not_applicable'), provider='jev+openrouter', stage='complete'), restricted, truncated_passages)
+    checked_trunc = validated(Assessment(findings=make_findings('not_applicable'), provider='jev+anthropic', stage='complete'), restricted, truncated_passages)
     assert next(f for f in checked_trunc.findings if f.criterion_id == 'employment_fit').value == 'unknown'
 
 
@@ -136,7 +137,7 @@ def test_language_fit_mismatches_unlisted_mandatory_languages_when_working_langu
     # Closed-world when user explicitly selected working languages.
     with_langs = Settings(search_preferences=prefs.SearchPreferences(languages=['en', 'de']))
     passages = context(row, with_langs)['passages']
-    checked = validated(Assessment(findings=make_lang_findings(), provider='jev+openrouter', stage='complete'), with_langs, passages)
+    checked = validated(Assessment(findings=make_lang_findings(), provider='jev+anthropic', stage='complete'), with_langs, passages)
     lang = next(f for f in checked.findings if f.criterion_id == 'language_fit')
     assert lang.value == 'unmet'
     rank = score(checked.model_dump(), with_langs)
@@ -144,7 +145,7 @@ def test_language_fit_mismatches_unlisted_mandatory_languages_when_working_langu
 
     # Open-world fallback remains when working_languages is empty (CV-only mode).
     without_langs = Settings(search_preferences=prefs.SearchPreferences(languages=[]))
-    checked_open = validated(Assessment(findings=make_lang_findings(), provider='jev+openrouter', stage='complete'), without_langs, context(row, without_langs)['passages'])
+    checked_open = validated(Assessment(findings=make_lang_findings(), provider='jev+anthropic', stage='complete'), without_langs, context(row, without_langs)['passages'])
     lang_open = next(f for f in checked_open.findings if f.criterion_id == 'language_fit')
     assert lang_open.value == 'unknown'
     assert score(checked_open.model_dump(), without_langs)['status'] == 'review'
@@ -211,34 +212,36 @@ def test_legacy_untouched_criteria_upgrade_transparently_while_preserving_custom
     assert next(c for c in custom.criteria if c.id == 'location').instructions == 'My custom location rubric.'
 
 
-def test_openrouter_reasoning_parameter_and_cache_separation(row):
+def test_ai_effort_parameter_and_cache_separation(row):
     default_low = Settings()
-    off = Settings(openrouter_reasoning='none')
-    assert default_low.openrouter_reasoning == 'low'
-    assert 'openrouter_reasoning' not in default_low.evaluation_config()
-    assert off.evaluation_config()['openrouter_reasoning'] == 'none'
-    # Jev screening cache is shared; final evaluation key separates reasoning modes.
-    assert screening_key(row, off) == screening_key(row, default_low)
-    assert evaluation_key(row, off) != evaluation_key(row, default_low)
+    high = Settings(ai_effort='high')
+    assert default_low.ai_effort == 'low'
+    assert 'ai_effort' not in default_low.evaluation_config()
+    assert high.evaluation_config()['ai_effort'] == 'high'
+    with pytest.raises(ValueError):
+        Settings(ai_effort='none')  # Claude effort has no "off" level.
+    # Screening cache is shared; final evaluation key separates effort levels.
+    assert screening_key(row, high) == screening_key(row, default_low)
+    assert evaluation_key(row, high) != evaluation_key(row, default_low)
 
     captured = {}
     minimal = Settings(
         criteria=[Criterion(id='technical_fit', name='Technical fit', kind='rating', instructions='Compare explicit technical scope.')],
     )
-    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail('No network'))) as client:
+    with fake_client(lambda _: pytest.fail('No network')) as client:
         evaluator = Evaluator(None, None, 'owner', 'run', minimal, client=client)
 
         def fake_request(stage, payload):
             captured[stage] = payload
-            return {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps({
+            return envelope({
                 'findings': {'technical_fit': {'value': 8, 'confidence': 0.9, 'evidence': ['p1'], 'reason': 'Strong fit.'}},
                 'position_summary': 'Backend engineer.', 'fit_summary': 'Good match.',
                 'concerns': [], 'questions': [],
                 'bonus': {'value': 'unknown', 'confidence': 0, 'evidence': [], 'reason': 'Unstated.'},
                 'equity': {'value': 'unknown', 'confidence': 0, 'evidence': [], 'reason': 'Unstated.'},
-            })}}]}
+            })
 
         evaluator.request = fake_request
         evaluator.text(context(row, minimal))
-    assert captured['text']['reasoning'] == {'effort': 'low', 'exclude': True}
+    assert captured['text']['output_config']['effort'] == 'low'
     assert captured['text']['max_tokens'] == MAX_OUTPUT

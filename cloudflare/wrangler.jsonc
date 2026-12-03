@@ -1,0 +1,58 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Job Radar on Cloudflare: one Worker, one Durable Object and the container it
+  // controls. Setup and secrets are described in docs/cloudflare.md.
+  "name": "job-radar",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-18",
+  "workers_dev": true,
+  // Version preview URLs would reach the same data under another hostname.
+  "preview_urls": false,
+  "observability": { "enabled": true },
+
+  "containers": [
+    {
+      "name": "job-radar",
+      "scheduling_policy": "durable_object",
+      "images": {
+        // Built from the repository root so the image contains the app source.
+        "base": { "dockerfile": "./Dockerfile", "build_context": ".." }
+      },
+      "observability": { "logs": { "enabled": true } }
+    }
+  ],
+  "exports": {
+    "JobRadar": { "type": "durable-object", "storage": "sqlite", "container": "job-radar" }
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "JOB_RADAR", "class_name": "JobRadar" }]
+  },
+
+  // Backstop wake-ups (UTC) so Telegram commands and missed alarms are picked up
+  // even when nobody opens the site. Scheduled runs wake the app on their own.
+  "triggers": { "crons": ["17 */6 * * *"] },
+
+  "vars": {
+    // Instance size: lite, basic, standard-1 (1/2 vCPU, 4 GiB), standard-2, ...
+    "CONTAINER_INSTANCE": "standard-1",
+    // Minutes without visits or queued work before the container sleeps.
+    "IDLE_MINUTES": "15",
+    // R2 bucket for the continuous SQLite backup (create it first).
+    "R2_BUCKET": "job-radar-backups"
+    // Optional: "JOB_RADAR_PUBLIC_ORIGIN": "https://jobs.example.com" when you
+    // use a custom domain. Without it, the first HTTPS origin that serves a
+    // request is used for links in emails and Telegram.
+  },
+  // Set with `npx wrangler secret put NAME`. Optional secrets (ANTHROPIC_API_KEY,
+  // SMTP_*, GOOGLE_CLIENT_*, ...) are listed in docs/cloudflare.md.
+  "secrets": {
+    "required": [
+      "JOB_RADAR_MASTER_KEY",
+      "JOB_RADAR_ADMIN_EMAIL",
+      "JOB_RADAR_ADMIN_PASSWORD",
+      "R2_ACCOUNT_ID",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY"
+    ]
+  }
+}

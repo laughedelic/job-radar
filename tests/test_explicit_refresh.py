@@ -1,5 +1,4 @@
 """Transparent evaluator updates, preserved stale results, and explicit refresh runs."""
-import httpx
 from fastapi.testclient import TestClient
 
 from job_radar.platform import evaluation
@@ -13,6 +12,7 @@ from job_radar.platform.security import Vault
 from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import fake_text, platform, run_job, sign_in
+from anthropic_fakes import client as fake_client
 
 
 def _approved_assessment(settings, summary="Strong backend match."):
@@ -27,7 +27,7 @@ def _approved_assessment(settings, summary="Strong backend match."):
         summary=summary,
         position_summary=summary,
         fit_summary="Good alignment with backend profile.",
-        provider="openrouter",
+        provider="anthropic",
         model="test-model",
         stage="complete",
     )
@@ -45,8 +45,8 @@ def test_evaluator_version_bump_is_transparent_to_users_digests_and_queue(platfo
         save_evaluation(store, alice, job, evaluation_key(job, settings), _approved_assessment(settings, "Evaluated on 4.4."), settings)
 
     monkeypatch.setattr(evaluation, "EVALUATOR_VERSION", "4.6.0")
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda req: calls.append(req) or fake_text(req))) as client:
-        store.save_secret(alice, "openrouter", "fake-key", vault)
+    with Store(db) as store, fake_client(lambda req: calls.append(req) or fake_text(req)) as client:
+        store.save_secret(alice, "anthropic", "fake-key", vault)
         item = inbox(store, alice)[0]
         assert not item["stale"] and not item["old_settings"] and not item["posting_updated"] and not item["pending"]
         assert item["assessment"]["position_summary"] == "Evaluated on 4.4."
@@ -77,7 +77,7 @@ def test_old_settings_preserves_results_blocks_digests_and_refreshes_only_explic
         settings = store.settings(alice)
         settings.screening = "llm"
         store.save_settings(alice, settings)
-        store.save_secret(alice, "openrouter", "fake-key", vault)
+        store.save_secret(alice, "anthropic", "fake-key", vault)
         job = dict(store.db.execute("SELECT * FROM jobs WHERE id=1").fetchone())
         save_evaluation(store, alice, job, evaluation_key(job, settings), _approved_assessment(settings, "Original summary."), settings)
 
@@ -106,7 +106,7 @@ def test_old_settings_preserves_results_blocks_digests_and_refreshes_only_explic
         assert "Re-evaluate jobs with old settings (1)" in runs_html
         assert 'name="refresh_scope" value="old_settings"' in runs_html
 
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda req: calls.append(req) or fake_text(req))) as client:
+    with Store(db) as store, fake_client(lambda req: calls.append(req) or fake_text(req)) as client:
         current = store.settings(alice)
         assert select_notifications(store, alice, current) == []
         assert estimate_work(store, alice, current)["pending"] == 0
@@ -130,7 +130,7 @@ def test_posting_updates_label_and_re_evaluate_new_version_flow(platform):
         settings = store.settings(alice)
         settings.screening = "llm"
         store.save_settings(alice, settings)
-        store.save_secret(alice, "openrouter", "fake-key", vault)
+        store.save_secret(alice, "anthropic", "fake-key", vault)
         job = dict(store.db.execute("SELECT * FROM jobs WHERE id=1").fetchone())
         save_evaluation(store, alice, job, evaluation_key(job, settings), _approved_assessment(settings, "Before edit."), settings)
         with store.transaction():
@@ -157,7 +157,7 @@ def test_posting_updates_label_and_re_evaluate_new_version_flow(platform):
         assert web.post("/runs", data={"csrf": csrf, "mode": "evaluate", "job_id": "1", "refresh_scope": "posting_updated"}).status_code == 400
         assert web.post("/runs", data={"csrf": csrf, "mode": "pipeline", "refresh_scope": "posting_updated"}).status_code == 400
 
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda req: calls.append(req) or fake_text(req))) as client:
+    with Store(db) as store, fake_client(lambda req: calls.append(req) or fake_text(req)) as client:
         current = store.settings(alice)
         assert select_notifications(store, alice, current) == []
         assert run_job(store, vault, alice, client)[0] == "complete" and len(calls) == 0

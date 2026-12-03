@@ -1,0 +1,18 @@
+# Continuous SQLite backup to Cloudflare R2. Values come from the environment
+# that supervisor.py gives the Litestream process only; credentials are read
+# from LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY.
+dbs:
+  - path: /app/data/job-radar.sqlite3
+    replica:
+      type: s3
+      bucket: ${R2_BUCKET}
+      path: job-radar
+      endpoint: ${R2_ENDPOINT}
+      region: auto
+      force-path-style: true
+      sync-interval: 1s
+
+# A full snapshot each day while awake; keep a week of history to restore from.
+snapshot:
+  interval: 24h
+  retention: 168h

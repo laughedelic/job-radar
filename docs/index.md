@@ -3,6 +3,7 @@
 ## For humans
 
 - [Installation & configuration](installation.md): Docker Compose quick start, `.env` reference, optional Google sign-in and SMTP.
+- [Deploying to Cloudflare](cloudflare.md): Worker, Durable Object and container hosting with R2 backups, sleep when idle, costs and Anthropic API setup.
 - [User guide](user-guide.md): Profile & CV, searches, AI evaluation, inbox, tracking, notes, budget and scheduling.
 - [Notifications & Telegram](notifications.md): Email digests, Telegram setup, private bot commands and admin pending-approval alerts.
 - [Operations & administration](operations.md): Account approval policy, backups/restore, health alerts, `job-radar diagnose` and tests.
@@ -21,6 +22,7 @@
 
 ## Architecture Decision Records (`docs/adr/`)
 
+- [0131: Anthropic API as the AI provider and Cloudflare container hosting](adr/0131-anthropic-api-and-cloudflare-hosting.md): per-account Anthropic keys through the official SDK (Haiku 5.5 screening, Sonnet 5.5 verification, Opus 5.5 search drafts), one request per reservation with SDK retries off, $0 settlement for refused requests, `anthropic_*` failure codes; and a Cloudflare Worker + Durable Object + container deployment with Litestream backups to R2, per-service accounts, account-isolated CV parsing and activity-driven sleep; supersedes [0011](adr/0011-openrouter-only.md).
 - [0130: Web memory headroom, glibc arena bounding, and operational hardening](adr/0130-web-memory-headroom-and-abuse-alert-tuning.md): set `MALLOC_ARENA_MAX=2`, lower per-connection SQLite `PRAGMA cache_size` to `-4000` (4 MiB), raise `web`/`worker` `mem_limit` to `2g` and `/tmp` to `64m`, immediately release CV upload spool files, fix `sqlite_contention`/SMTP retry/`runs_queue_stuck`/`auth_mail_degraded`/`security_abuse_spike` alerts and add `web_heartbeat_stale`/`systemic_openrouter_rate`, eliminate event-loop SQLite blocking and idle write-lock churn, omit unused `raw_payload`/`settings_json` blobs, prune resolved alerts/expired devices/old `ingestion_pages`, and cache `404` responses for legacy browser icon probes; extends [0118](adr/0118-system-health-telemetry-and-admin-alerts.md) and [0123](adr/0123-prepublication-hardening-and-sqlite-scaling.md).
 - [0129: Spec-accurate PDF validation and ODT, TXT, and MD CV formats](adr/0129-cv-parser-pdf-structure-and-odt-text-formats.md): context-aware iterative BFS PDF validation (supporting `/Outlines` `/Next` sibling chains and tagged `/StructElem` `/A` attributes while closing `/Next` action-array chaining) plus sandboxed `.odt`, `.txt`, and `.md` CV parsing and upload UI support; extends [0056](adr/0056-private-cv-and-profile-enrichment.md) and [0064](adr/0064-direct-cv-upload-and-in-place-switches.md).
 - [0128: Return the linking browser tab to Notifications](adr/0128-telegram-linking-browser-return.md): owner-scoped read-only observation of completed Telegram `/start`, automatic original-tab return to Notifications, bounded visible-only polling, and manual/failure fallbacks for shared and personal bots.
@@ -202,7 +204,7 @@
 | [0008](adr/0008-reviewed-public-deployment.md) | Public HTTPS, isolated development and subscription-reviewed releases | Review scope superseded by 0024 |
 | [0009](adr/0009-monochrome-console-interface.md) | Monochrome console interface and semantic accents | Typography superseded by 0029 |
 | [0010](adr/0010-development-bootstrap-and-openrouter.md) | Explicit development account bootstrap and unified AI provider | Routing superseded by 0011 |
-| [0011](adr/0011-openrouter-only.md) | OpenRouter as the sole AI provider | Accepted |
+| [0011](adr/0011-openrouter-only.md) | OpenRouter as the sole AI provider | Superseded by 0131 |
 | [0012](adr/0012-verified-assessments-and-stage-caches.md) | Verified assessments, evidence gates and independent stage caches | Accepted |
 | [0013](adr/0013-formatted-digests-and-run-snapshots.md) | Formatted digests, run snapshots and checkpointed delivery | Accepted |
 | [0014](adr/0014-private-telegram-commands.md) | Private Telegram commands with durable polling | Accepted |

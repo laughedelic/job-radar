@@ -79,15 +79,15 @@ def test_stale_auth_blocks_security_changes_but_allows_normal_work(platform):
         with Store(db) as store,store.db:
             store.db.execute('UPDATE session_devices SET authenticated_at=? WHERE user_id=?',(time.time()-1000,alice))
         assert client.get('/').status_code==200
-        response=client.post('/connections/credentials/openrouter',data={'csrf':csrf,'token':'fake-secret-never-echo'})
+        response=client.post('/connections/credentials/anthropic',data={'csrf':csrf,'token':'fake-secret-never-echo'})
         assert response.status_code==428 and 'fake-secret-never-echo' not in response.text
         with Store(db) as store:
             assert not store.secret_status(alice)
-        response=client.post('/connections/credentials/openrouter',data={'csrf':csrf,'token':'fake-key','current_password':PASSWORD})
+        response=client.post('/connections/credentials/anthropic',data={'csrf':csrf,'token':'fake-key','current_password':PASSWORD})
         assert response.status_code==200
         assert 'fake-key' not in response.text and PASSWORD not in response.text
         with Store(db) as store:
-            assert store.secret(alice,'openrouter',client.app.state.vault)=='fake-key'
+            assert store.secret(alice,'anthropic',client.app.state.vault)=='fake-key'
             assert store.session(client.cookies['jr_session'])['authenticated_at']>time.time()-10
 
 
