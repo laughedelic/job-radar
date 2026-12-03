@@ -178,6 +178,10 @@ def parser_account(monkeypatch):
 
 def test_account_isolation_accepts_a_parser_that_cannot_reach_the_data(parser_account, monkeypatch, tmp_path):
     monkeypatch.setattr(os, 'access', lambda *_: False)
+    # The app account owns the data; pin it so the runner's own uid cannot match the parser's.
+    monkeypatch.setattr(os, 'stat', lambda _: SimpleNamespace(st_uid=1000))
+    assert cv_parser.isolation_problem('account', ZERO_CAPS, str(tmp_path)) is None
+    monkeypatch.setattr(os, 'stat', lambda _: (_ for _ in ()).throw(PermissionError()))
     assert cv_parser.isolation_problem('account', ZERO_CAPS, str(tmp_path)) is None
 
 
