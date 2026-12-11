@@ -54,7 +54,7 @@ def _allocate_bonus_quota(candidates, pool):
     return alloc
 
 
-def ingest(repo, client, config, profile, search_id=None, discovery_country=None, cancelled=None, owner_id=None, cursor_owner=None, app_run_id=None, *, classify_jobs=True, redistribute=False, segment_quality=None, pending_needed=None, max_per_query=100):
+def ingest(repo, client, config, profile, search_id=None, discovery_country=None, cancelled=None, owner_id=None, cursor_owner=None, app_run_id=None, *, classify_jobs=True, redistribute=False, segment_quality=None, pending_needed=None, max_per_query=100, sweep=False):
     def check():
         if cancelled and cancelled():raise CollectionCancelled
     selected = [s for s in config.searches if search_id is None or s.id == search_id]
@@ -112,6 +112,8 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                     windows.append(('backfill',max(fresh_quota,next_offset-min(2,back_quota//4)),back_quota))
                 elif not owner:
                     windows = [('newest',0,quota)]  # Preserve legacy CLI paging.
+                if sweep:
+                    windows = [('newest',0,quota)]  # One-time sweep: read the whole window from the top.
                 detail = {'query':index+1,'cap_reached':False,'next_offset':next_offset,'new':0,'updated':0,'duplicate':0,'retrieved':0,
                     'distinct_retrieved':0,'additional_in_run':0,'overlap_in_run':0,'rejected':0}
                 earlier_queries, query_seen = set(batch_seen), set()

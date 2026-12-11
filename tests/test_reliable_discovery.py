@@ -406,3 +406,35 @@ def test_quota_redistribution_rewards_useful_queries_skips_low_yield_and_display
         assert '83% useful' in run_html
         assert '10% useful · low yield' in run_html
 
+
+
+def test_collection_sweep_reads_the_whole_source_window_once_without_ai(platform,payload):
+    db,key,alice,bob=platform
+    settings=Settings(searches=[discovery.DiscoverySearch(name='Private',query='engineer')],collection_limit=3,
+                      queue_max_age_days=60,source_window_days=365)
+    requests=[]
+    def page(request):
+        requests.append(dict(request.url.params))
+        limit,offset=int(request.url.params['limit']),int(request.url.params['offset'])
+        return httpx.Response(200,json={'data':[payload|{'public_slug':f'sweep-{i}'} for i in range(offset,min(offset+limit,250))],
+            'meta':{'total':250,'limit':limit,'offset':offset}})
+    with Store(db) as store,FreehireClient(transport=httpx.MockTransport(page),interval=0) as client:
+        routine=discovery.collect(store,client,settings,alice,lambda:False)
+        assert sum(r['retrieved'] for r in routine)==3
+        assert {r['open_within_days'] for r in requests}=={'365'}  # the source window, not the age limit
+        requests.clear()
+        swept=discovery.collect(store,client,settings.model_copy(update={'collection_sweep':True}),alice,lambda:False)
+        assert sum(r['retrieved'] for r in swept)==250
+        assert [r['offset'] for r in requests]==['0','100','200'] and {r['limit'] for r in requests}=={'100'}
+        assert store.db.execute("SELECT count(*) FROM user_discoveries d JOIN jobs j ON j.id=d.job_id WHERE d.user_id=? AND j.public_slug LIKE 'sweep-%'",(alice,)).fetchone()[0]==250
+        assert discovery.source_window(Settings(queue_max_age_days=45))==45
+
+
+def test_collection_sweep_is_a_collect_only_run_and_never_saved_on_the_account(platform):
+    db,key,alice,bob=platform
+    with Store(db) as store:
+        with pytest.raises(ValueError):
+            store.enqueue(alice,'pipeline',sweep=True)
+        run=store.enqueue(alice,'collect',sweep=True)
+        frozen=Settings.model_validate_json(store.db.execute('SELECT settings_json FROM app_runs WHERE id=?',(run,)).fetchone()[0])
+        assert frozen.collection_sweep and not store.settings(alice).collection_sweep

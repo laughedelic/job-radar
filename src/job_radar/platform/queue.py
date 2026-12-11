@@ -29,8 +29,12 @@ def queue_metadata(job, settings, at=None, explicit=False):
     at = at or datetime.now(UTC)
     posted = timestamp(job.get("posted_at"))
     observed = timestamp(job.get("first_seen_at"))
-    # Discovery/updated/last-seen timestamps must never rejuvenate an old posting.
-    basis = "posted_at" if posted and posted <= at else "first_seen_at"
+    # Updated/last-seen timestamps never rejuvenate a posting. Discovery time replaces the
+    # source date only when the owner chose to age postings from first discovery.
+    if settings.queue_age_basis == "discovered" and observed and observed <= at:
+        basis = "first_seen_at"
+    else:
+        basis = "posted_at" if posted and posted <= at else "first_seen_at"
     dated = posted if basis == "posted_at" else observed
     age = max(0, (at - dated).days) if dated else None
     closed = timestamp(job.get("closed_at"))
