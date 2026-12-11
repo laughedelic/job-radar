@@ -16,7 +16,7 @@ def select_notifications(store,user_id,settings,channel="telegram"):
     selected = []
     for job in sorted(inbox(store, user_id, settings), key=lambda j: j["ranking"]["match"] or -1, reverse=True):
         rank = job["ranking"]
-        if job["queue"]["deferred"] or job["state"] in AUTOMATICALLY_DEFERRED_STATES or job["pending"] or job["stale"] or rank["match"] is None or rank["match"] < settings.notification_min:
+        if job["queue"]["deferred"] not in (None, "outside_destinations") or job["state"] in AUTOMATICALLY_DEFERRED_STATES or job["pending"] or job["stale"] or rank["match"] is None or rank["match"] < settings.notification_min:
             continue
         if rank["status"] == "excluded" or rank["status"] == "review" and not settings.notify_review:
             continue

@@ -16,9 +16,11 @@ Source geography remains a union of advertised places, never proof of eligibilit
 - `locations.outside_destinations(job, location_setup)` returns true only when the posting names countries or regions and none of them can cover a destination:
   - untagged postings and any `global` region tag are kept;
   - a tagged destination country (any work mode) keeps the posting;
-  - a tagged source region containing a destination country keeps it (`SOURCE_REGION_COUNTRIES`; the source's `eu` region covers wider Europe such as Norway, Switzerland and Ukraine, while `uk` and `cis` stay separate);
-  - if any destination country has no known source region, the check is disabled rather than guessed.
-- `queue.queue_metadata` defers such postings with reason `outside_destinations` ("Source location tags list only places outside your destinations") after the source-closure and age checks. Like `age_limit`, the deferral applies only to automatic planning: explicit single-job review bypasses it, the posting stays discovered and visible, and existing results, notes, decisions and caches are untouched.
+  - a tagged source region containing a destination country keeps it (`SOURCE_REGION_COUNTRIES`; the source's `eu` region covers wider Europe such as Norway, Switzerland and Ukraine, while `uk` and `cis` stay separate; plain "Europe" also maps to `eu`, so `eu` also covers UK destinations);
+  - any region tag outside the bundled map keeps the posting;
+  - if any destination country (including countries the source dictionary cannot resolve, such as Cuba) has no known source region, the check is disabled rather than guessed.
+- `queue.queue_metadata` defers such postings with reason `outside_destinations` ("Source location tags list only places outside your destinations") after the source-closure and age checks. Like `age_limit`, the deferral applies only to automatic planning: explicit single-job review bypasses it, the posting stays discovered and visible, and existing results, notes, decisions and caches are untouched. Digests still include completed assessments of such postings.
+- Runs queued before this setting existed load their frozen settings with the prefilter off, so their eligibility does not change after queueing.
 - The setting is not part of `Settings.evaluation_config()`, so toggling it never invalidates AI caches, marks assessments stale or starts work.
 
 ## Consequences

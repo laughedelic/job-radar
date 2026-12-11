@@ -330,7 +330,8 @@ def test_location_prefilter_skips_only_postings_tagged_outside_every_destination
             tagged('norway', ['no', 'us'], ['eu', 'north_america']),
             tagged('untagged', [], []),
             tagged('worldwide', ['us'], ['global', 'north_america']),
-            tagged('us-or-europe', ['us'], ['eu', 'north_america'])]
+            tagged('us-or-europe', ['us'], ['eu', 'north_america']),
+            tagged('unknown-region', ['us'], ['north_america', 'europe'])]  # unrecognized tags may cover
     deferred = lambda job, options=oslo: queue_metadata(job, options, AT)['deferred']
     assert deferred(us_only) == deferred(apac) == 'outside_destinations'
     assert QUEUE_REASONS['outside_destinations'] == 'Source location tags list only places outside your destinations'
@@ -340,9 +341,21 @@ def test_location_prefilter_skips_only_postings_tagged_outside_every_destination
     assert deferred(us_only, oslo.model_copy(update={'location_prefilter': False})) is None
     assert deferred(us_only, settings(store, alice, location_setup={'destinations': [{'country': 'TR', 'modes': ['remote']}]})) is None
     assert deferred(us_only, settings(store, alice, location_setup={'destinations': [{'country': 'US', 'modes': ['remote']}]})) is None
+    assert deferred(us_only, settings(store, alice, location_setup={'destinations': [{'country': 'CU', 'modes': ['remote']}]})) is None
+    # Plain "Europe" maps to the source's `eu` region, which may still include the UK.
+    london = settings(store, alice, location_setup={'destinations': [{'country': 'GB', 'modes': ['remote']}]})
+    assert deferred(kept[0], london) is None and deferred(us_only, london) == 'outside_destinations'
     plan = plan_queue(store, alice, oslo, at=AT)
     selected = {item.job['id'] for item in plan.selected}
     assert {us_only['id'], apac['id']}.isdisjoint(selected) and {job['id'] for job in kept} <= selected
     assert plan.deferred == 2 and plan.pending == len(kept)
     # Another owner's defaults (Germany, remote) keep their own scope.
     assert deferred(us_only, settings(store, bob)) == 'outside_destinations' and deferred(kept[0], settings(store, bob)) is None
+
+
+def test_runs_queued_before_the_location_prefilter_keep_it_off():
+    from job_radar.platform.run_execution import run_settings
+    historical = Settings().model_dump(mode='json')
+    historical.pop('location_prefilter')
+    assert run_settings(json.dumps(historical)).location_prefilter is False
+    assert run_settings(Settings().model_dump_json()).location_prefilter is True
