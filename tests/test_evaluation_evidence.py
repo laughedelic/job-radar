@@ -5,6 +5,7 @@ import pytest
 
 from job_radar.platform.evaluation import Evaluator, JobAssessmentError, context, validated
 from job_radar.platform.models import Assessment, Criterion, Finding, Settings, score
+from anthropic_fakes import client as fake_client, envelope
 
 
 @pytest.mark.parametrize('value', [False, True, 0, 0.0])
@@ -12,16 +13,16 @@ from job_radar.platform.models import Assessment, Criterion, Finding, Settings, 
 @pytest.mark.parametrize('field', ['rating', 'confidence'])
 def test_provider_booleans_cannot_become_ratings_but_numeric_zero_is_real(row, value, stage, field):
     settings = Settings(criteria=[Criterion(id='fit', name='Fit', kind='rating', instructions='Compare explicit technical scope.')])
-    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail('No provider request'))) as client:
+    with fake_client(lambda _: pytest.fail('No provider request')) as client:
         evaluator = Evaluator(None, None, 'owner', 'run', settings, client=client)
         rating = value if field == 'rating' else 0
         confidence = value if field == 'confidence' else .99
-        response = {'answers': {
+        response = envelope({'answers': {
             'fit': {'score': rating, 'confidence': confidence},
             'fit__evidence': {'choice': 'p1', 'confidence': .99}
-        }} if stage == 'jev' else {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps({
+        }} if stage == 'jev' else {
             'findings': [{'criterion_id': 'fit', 'value': rating, 'confidence': confidence, 'evidence': ['p1']}]
-        })}}]}
+        })
         evaluator.request = lambda *_: response
         if type(value) is bool:
             with pytest.raises(JobAssessmentError, match='no result was accepted'):
@@ -123,9 +124,9 @@ def test_long_evidence_lists_and_oversized_prose_normalize_without_discarding_as
         "bonus": {"value": "unknown", "confidence": 0.8, "evidence": posting_refs[:5], "reason": "Bonus not mentioned."},
         "equity": {"value": "yes", "confidence": 0.9, "evidence": ["p0", "p1", "p2", "p1", "p3", "p4"], "reason": "Equity offered."},
     }
-    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("No provider request"))) as client:
+    with fake_client(lambda _: pytest.fail("No provider request")) as client:
         evaluator = Evaluator(None, None, "owner", "run", settings, client=client)
-        evaluator.request = lambda *_: {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(payload)}}]}
+        evaluator.request = lambda *_: envelope(payload)
         result = evaluator.text(state)
 
     lang = next(f for f in result.findings if f.criterion_id == "language_fit")
@@ -149,9 +150,9 @@ def test_invalid_benefit_field_is_unavailable_without_discarding_valid_core(row)
         "findings": [{"criterion_id": "fit", "value": 7, "confidence": 0.9, "evidence": ["p1"], "reason": "Good fit."}],
         "bonus": {"value": "maybe", "confidence": 0.5, "evidence": ["p1"], "reason": "Unclear."},
     }
-    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("No provider request"))) as client:
+    with fake_client(lambda _: pytest.fail("No provider request")) as client:
         evaluator = Evaluator(None, None, "owner", "run", settings, client=client)
-        evaluator.request = lambda *_: {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(payload)}}]}
+        evaluator.request = lambda *_: envelope(payload)
         result = evaluator.text(state)
         assert result.findings[0].value == 7 and result.bonus.value == 'unknown'
         assert 'bonus' in result.issues

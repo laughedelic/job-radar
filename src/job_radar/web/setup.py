@@ -49,10 +49,10 @@ def configuration_checklist(store, user_id, settings):
             state='Saved' if settings.filtering_notes.strip() else 'Optional · not added'),
     ]
     connections = [
-        row('openrouter', 'OpenRouter key', '/connections?section=keys',
-            complete['openrouter'],
-            state=('Checked' if saved['checks'].get('openrouter') == 'valid' else 'Saved · not verified') if paid else 'Not needed · rules only',
-            missing='Needs attention' if 'openrouter' in credentials else 'Missing',
+        row('anthropic', 'Anthropic API key', '/connections?section=keys',
+            complete['anthropic'],
+            state=('Checked' if saved['checks'].get('anthropic') == 'valid' else 'Saved · not verified') if paid else 'Not needed · rules only',
+            missing='Needs attention' if 'anthropic' in credentials else 'Missing',
             detail='Your key pays for enabled AI review. A saved key does not confirm provider credit.' if paid else ''),
         row('budget', 'AI budget', '/budget',
             complete['budget'],
@@ -76,7 +76,7 @@ def configuration_checklist(store, user_id, settings):
     ]
     execution = [
         row('execution', 'AI evaluation', '/evaluation?section=ai',
-            state={'rules': 'Rules screening', 'jev': 'Jev screening', 'llm': 'Text model review'}[settings.screening] +
+            state={'rules': 'Rules screening', 'jev': 'Quick screening', 'llm': 'Text model review'}[settings.screening] +
                 (' · AI summaries' if settings.summaries or settings.screening == 'llm' else ' · no AI summaries'),
             detail=f"{settings.max_jobs} evaluation{'' if settings.max_jobs == 1 else 's'} per run (configured in Collection)."),
         row('schedule', 'Choose how to run', '/schedule', complete['schedule'],

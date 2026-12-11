@@ -4,6 +4,7 @@ import json
 import time
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,9 +16,12 @@ from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
 from test_email_digests import config
+from anthropic_fakes import client as fake_client, error, kind, message, reply
 
 
-SECRET = 'synthetic-private-openrouter-token'
+SECRET = 'synthetic-private-anthropic-token'
+ERROR_TYPES = {400: 'invalid_request_error', 401: 'authentication_error', 402: 'billing_error', 403: 'permission_error',
+               404: 'not_found_error', 429: 'rate_limit_error', 500: 'api_error', 529: 'overloaded_error'}
 
 
 def setup(store, key, owner, *, email=True, telegram=True):
@@ -27,14 +31,14 @@ def setup(store, key, owner, *, email=True, telegram=True):
     settings.email_enabled, settings.telegram_enabled = email, telegram
     settings.telegram_chat = '123456'
     store.save_settings(owner, settings)
-    store.save_secret(owner, 'openrouter', SECRET, Vault(key))
+    store.save_secret(owner, 'anthropic', SECRET, Vault(key))
     store.save_secret(owner, 'telegram', 'synthetic-bot-token', Vault(key))
     with store.transaction():
         store.db.execute("UPDATE users SET email_verified_at='verified' WHERE id=?", (owner,))
     return settings
 
 
-def fail_run(store, key, owner, *, status=402, body=None, headers=None, mode='evaluate', telegram_status=200):
+def fail_run(store, key, owner, *, status=402, error_type=None, error_code=None, headers=None, mode='evaluate', telegram_status=200):
     # A new profile revision represents fresh authorized work, keeping the
     # persistent retry barrier for the previous failed context intact.
     settings = store.settings(owner)
@@ -43,39 +47,34 @@ def fail_run(store, key, owner, *, status=402, body=None, headers=None, mode='ev
     store.save_settings(owner, settings)
     identity = store.enqueue(owner, mode)
     ai_calls, telegram_calls = [], []
-    default_body = {'error': {'message': SECRET, 'metadata': {'limit_source': 'openrouter_credits'}}} if status == 402 else {'error': {'message': SECRET}}
     def ai(request):
         ai_calls.append(request)
-        return httpx.Response(status, headers=headers, json=default_body if body is None else body)
+        return error(status, error_type or ERROR_TYPES.get(status, 'api_error'), error_code=error_code, headers=headers, text=SECRET)
     def telegram(request):
         telegram_calls.append(json.loads(request.content))
         return httpx.Response(telegram_status, json={'ok': telegram_status==200, 'result': {'message_id': len(telegram_calls)+1}})
-    with httpx.Client(transport=httpx.MockTransport(ai)) as client, httpx.Client(transport=httpx.MockTransport(telegram)) as bot:
+    with fake_client(ai) as client, httpx.Client(transport=httpx.MockTransport(telegram)) as bot:
         run = store.claim()
         result = execute_run(store, Vault(key), run, client=client, telegram_client=bot)
         assert result in {'partial', 'failed'}
         return identity, ai_calls, telegram_calls
 
 
-@pytest.mark.parametrize('status,body,expected,emails,expected_calls', [
-    (401, {}, 'openrouter_invalid', True, 1),
-    (401, {'error': {'message': 'API key expired'}}, 'openrouter_expired', True, 1),
-    (402, {'error': {'metadata': {'limit_source': 'openrouter_credits'}}}, 'openrouter_credit', True, 1),
-    (402, {'error': {'metadata': {'reason': 'weight_exceeds_budget'}}}, 'openrouter_credit', True, 1),
-    (402, {}, 'openrouter_payment_rejected', False, 1),
-    (403, {}, 'openrouter_forbidden', True, 1),
-    (403, {'error': {'metadata': {'limit_source': 'openrouter_key_limit'}}}, 'openrouter_limit', True, 1),
-    (402, {'error': {'metadata': {'limit_source': 'openrouter_workspace_budget'}}}, 'openrouter_limit', True, 1),
-    (402, {'error': {'metadata': {'limit_source': 'openrouter_in_flight_budget'}}}, 'openrouter_busy', False, 2),
-    (200, {'error': {'code': 401, 'message': 'API key expired'}}, 'openrouter_expired', True, 1),
+@pytest.mark.parametrize('status,error_code,expected,emails,expected_calls', [
+    (401, None, 'anthropic_invalid', True, 1),
+    (402, None, 'anthropic_credit', True, 1),
+    (403, None, 'anthropic_forbidden', True, 1),
+    (429, 'enforced_spend_limit_reached', 'anthropic_limit', True, 1),
+    (529, None, 'anthropic_overloaded', False, 1),
+    (500, None, 'provider_error', True, 1),
 ])
-def test_paid_failures_are_actionable_private_and_do_not_repeat_requests(platform, monkeypatch, status, body, expected, emails, expected_calls):
+def test_paid_failures_are_actionable_private_and_do_not_repeat_requests(platform, monkeypatch, status, error_code, expected, emails, expected_calls):
     from job_radar.platform import evaluation
     monkeypatch.setattr(evaluation, 'sleep', lambda _: None)
     db, key, alice, bob = platform
     with Store(db) as store:
         setup(store, key, alice)
-        identity, calls, telegram = fail_run(store, key, alice, status=status, body=body)
+        identity, calls, telegram = fail_run(store, key, alice, status=status, error_code=error_code)
         assert len(calls) == expected_calls and len(telegram) == 1
         row = store.db.execute('SELECT * FROM app_runs WHERE id=?', (identity,)).fetchone()
         assert json.loads(row['progress_json'])['failure_code'] == expected
@@ -168,8 +167,8 @@ def test_telegram_rejection_still_produces_email_and_owner_only_web_notice(platf
         assert overview.status_code==200 and 'Your last run needs attention' in overview.text
         assert identity in overview.text and 'cannot fund' in overview.text
         keys=client.get('/connections').text
-        assert 'Insufficient credit' in keys and 'separate OpenRouter API key' in keys
-        assert 'small spending limit' in keys and 'never a management key' in keys
+        assert 'Insufficient credit' in keys and 'separate Claude API key' in keys
+        assert 'monthly spend limit' in keys and 'set the workspace limit in the Claude Console too' in keys
         sign_in(client,'bob@example.test')
         assert identity not in client.get('/overview').text
         assert 'Your last run needs attention' not in client.get('/overview').text
@@ -183,24 +182,23 @@ def test_telegram_rejection_still_produces_email_and_owner_only_web_notice(platf
         assert 'Your last run needs attention' not in client.get('/overview').text
 
 
-@pytest.mark.parametrize('status,data,expected', [
-    (200,{'data':{'limit_remaining':0}},'budget_exhausted'),
-    (200,{'data':{'limit_remaining':None}},'valid'),
-    (200,{'data':{'expires_at':'2020-01-01T00:00:00Z'}},'expired'),
-    (200,{'data':{'effective_budget':{'remaining_usd':-1}}},'budget_exhausted'),
-    (401,{'error':{'message':'API key expired'}},'expired'),
-    (402,{'error':{'message':SECRET,'metadata':{'limit_source':'openrouter_credits'}}},'insufficient_funds'),
-    (402,{'error':{'message':SECRET}},'unavailable'),
-    (403,{'error':{'metadata':{'limit_source':'openrouter_key_limit'}}},'budget_exhausted'),
-    (403,{'error':{'message':SECRET}},'blocked'),
+@pytest.mark.parametrize('response,expected', [
+    (lambda: httpx2.Response(200,json={'data':[],'has_more':False,'first_id':None,'last_id':None}),'valid'),
+    (lambda: error(401,'authentication_error',text=SECRET),'invalid'),
+    (lambda: error(402,'billing_error',text=SECRET),'insufficient_funds'),
+    (lambda: error(403,'permission_error',text=SECRET),'blocked'),
+    (lambda: error(429,'rate_limit_error',error_code='enforced_spend_limit_reached',text=SECRET),'budget_exhausted'),
+    (lambda: error(429,'rate_limit_error',text=SECRET),'unavailable'),
+    (lambda: error(500,'api_error',text=SECRET),'unavailable'),
+    (lambda: httpx2.Response(200,content=b'not json'),'unavailable'),
 ])
-def test_metadata_checks_reveal_only_fixed_status_without_generation(status,data,expected):
+def test_metadata_checks_reveal_only_fixed_status_without_generation(response,expected):
     calls=[]
     def transport(request):
         calls.append(request)
-        assert request.method=='GET' and request.url.path=='/api/v1/key'
-        return httpx.Response(status,json=data)
-    result=asyncio.run(connections.check('openrouter',SECRET,httpx.MockTransport(transport)))
+        assert request.method=='GET' and request.url.path=='/v1/models'
+        return response()
+    result=asyncio.run(connections.check('anthropic',SECRET,httpx2.MockTransport(transport)))
     assert result=={'status':expected} and len(calls)==1
 
 
@@ -208,9 +206,9 @@ def test_key_replacement_during_request_cannot_poison_new_key_status(platform):
     db,key,alice,_=platform
     with Store(db) as store:
         setup(store,key,alice,email=False,telegram=False)
-        original=store.secret_status(alice)['openrouter']
-        store.save_secret(alice,'openrouter','new-synthetic-key',Vault(key))
-        connections.record_failure(store,alice,original,'openrouter_invalid')
+        original=store.secret_status(alice)['anthropic']
+        store.save_secret(alice,'anthropic','new-synthetic-key',Vault(key))
+        connections.record_failure(store,alice,original,'anthropic_invalid')
         assert not store.db.execute('SELECT 1 FROM connection_checks').fetchone()
 
 
@@ -219,9 +217,9 @@ def test_salt_is_random_and_vault_is_authenticated_and_owner_bound(tmp_path):
     assert first.startswith('$argon2id$') and first!=second and PASSWORDS.salt_len==16
     assert password_matches(first,'long-synthetic-password')
     vault=Vault(tmp_path/'key')
-    ciphertext=vault.encrypt('alice','openrouter',SECRET)
-    assert SECRET not in ciphertext and vault.decrypt('alice','openrouter',ciphertext)==SECRET
-    for owner,kind in [('bob','openrouter'),('alice','telegram')]:
+    ciphertext=vault.encrypt('alice','anthropic',SECRET)
+    assert SECRET not in ciphertext and vault.decrypt('alice','anthropic',ciphertext)==SECRET
+    for owner,kind in [('bob','anthropic'),('alice','telegram')]:
         with pytest.raises(ValueError):vault.decrypt(owner,kind,ciphertext)
 
 
@@ -298,7 +296,7 @@ def test_forward_migration_keeps_existing_mail_and_does_not_enqueue_alerts(platf
         assert not store.settings(alice).email_enabled
 
 
-@pytest.mark.parametrize('status,expected', [(401, 'openrouter_invalid'), (402, 'openrouter_credit'), (403, 'openrouter_forbidden')])
+@pytest.mark.parametrize('status,expected', [(401, 'anthropic_invalid'), (402, 'anthropic_credit'), (403, 'anthropic_forbidden')])
 def test_default_jev_stage_failures_trigger_alerts_without_retry(platform, status, expected):
     db, key, alice, bob = platform
     with Store(db) as store:
@@ -306,7 +304,7 @@ def test_default_jev_stage_failures_trigger_alerts_without_retry(platform, statu
         settings.screening = 'jev'
         store.save_settings(alice, settings)
         identity, calls, telegram = fail_run(store, key, alice, status=status)
-        assert len(calls) == 1 and calls[0].url.path == '/api/v1/systemone'
+        assert len(calls) == 1 and kind(calls[0]) == 'screening'
         assert len(telegram) == 1 and run_alerts.message(expected) in telegram[0]['text']
         row = store.db.execute('SELECT * FROM app_runs WHERE id=?', (identity,)).fetchone()
         assert json.loads(row['progress_json'])['failure_code'] == expected
@@ -316,76 +314,62 @@ def test_default_jev_stage_failures_trigger_alerts_without_retry(platform, statu
         assert not store.db.execute('SELECT 1 FROM email_deliveries WHERE user_id=?', (bob,)).fetchone()
 
 
-def test_in_flight_budget_402_retries_once_and_recovers_without_failure_email(platform, monkeypatch):
+def test_short_rate_limit_retries_once_and_recovers_without_failure_email(platform, monkeypatch):
     from job_radar.platform import evaluation
     waits = []
     monkeypatch.setattr(evaluation, 'sleep', waits.append)
     db, key, alice, _ = platform
     with Store(db) as store:
-        settings = setup(store, key, alice, telegram=False)
-        identity = store.enqueue(alice, 'evaluate')
+        setup(store, key, alice, telegram=False)
+        store.enqueue(alice, 'evaluate')
         calls = []
-        valid_answer = {
-            'position_summary': 'Backend engineering role.',
-            'fit_summary': 'Good match.',
-            'summary': 'Backend engineering role.',
-            'findings': [{'criterion_id': c.id, 'value': 'met' if c.kind == 'requirement' else 8 if c.kind == 'rating' else None,
-                          'confidence': .9, 'evidence': ['p1'], 'reason': 'Supported.'} for c in settings.active_criteria()],
-            'concerns': [], 'questions': [],
-        }
         def ai(request):
             calls.append(request)
             if len(calls) == 1:
-                return httpx.Response(402, headers={'Retry-After': '4'}, json={'error': {'message': SECRET, 'metadata': {'limit_source': 'openrouter_in_flight_budget', 'reason': 'in_flight_budget_exhausted'}}})
-            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(valid_answer)}}], 'usage': {'prompt_tokens': 100, 'completion_tokens': 50, 'cost': .001}})
-        with httpx.Client(transport=httpx.MockTransport(ai)) as client:
+                return error(429, 'rate_limit_error', headers={'Retry-After': '4'}, text=SECRET)
+            return reply(request)
+        with fake_client(ai) as client:
             status = execute_run(store, Vault(key), store.claim(), client=client)
         assert status == 'complete' and len(calls) == 2 and waits == [4]
         assert store.db.execute('SELECT count(*) FROM usage_ledger').fetchone()[0] == 1
-        assert store.db.execute('SELECT charged_usd FROM usage_ledger').fetchone()[0] == pytest.approx(.001)
-        assert not store.db.execute("SELECT 1 FROM connection_checks WHERE user_id=? AND kind='openrouter'", (alice,)).fetchone()
+        assert store.db.execute('SELECT charged_usd FROM usage_ledger').fetchone()[0] == pytest.approx(.0002)
+        assert not store.db.execute("SELECT 1 FROM connection_checks WHERE user_id=? AND kind='anthropic'", (alice,)).fetchone()
         outbox = store.db.execute('SELECT failure_code FROM email_deliveries WHERE user_id=?', (alice,)).fetchall()
         assert all(row['failure_code'] is None for row in outbox)
 
 
-def test_in_flight_budget_402_with_billable_usage_never_retries_and_records_safe_diagnostics(platform, monkeypatch):
+def test_spend_limit_never_retries_and_records_safe_diagnostics(platform, monkeypatch):
     from job_radar.platform import evaluation
-    monkeypatch.setattr(evaluation, 'sleep', lambda _: pytest.fail('Must not retry when usage was billed'))
+    monkeypatch.setattr(evaluation, 'sleep', lambda _: pytest.fail('A spend limit is not a transient rate limit'))
     db, key, alice, _ = platform
     with Store(db) as store:
         setup(store, key, alice, telegram=False)
-        identity, calls, _ = fail_run(
-            store, key, alice, status=402, headers={'Retry-After': '7'},
-            body={'error': {'message': SECRET, 'metadata': {'limit_source': 'openrouter_in_flight_budget', 'reason': 'in_flight_budget_exhausted'}}, 'usage': {'cost': .002}})
+        identity, calls, _ = fail_run(store, key, alice, status=429, error_code='enforced_spend_limit_reached', headers={'Retry-After': '7'})
         assert len(calls) == 1
         diag = json.loads(store.db.execute('SELECT diagnostics_json FROM usage_ledger WHERE run_id=?', (identity,)).fetchone()[0])
-        assert diag['http_status'] == 402 and diag['limit_source'] == 'openrouter_in_flight_budget'
-        assert diag['error_reason'] == 'in_flight_budget_exhausted' and diag['retry_after_seconds'] == 7
-        assert not store.db.execute('SELECT 1 FROM email_deliveries WHERE user_id=?', (alice,)).fetchone()
-        assert not store.db.execute("SELECT 1 FROM connection_checks WHERE user_id=? AND kind='openrouter'", (alice,)).fetchone()
+        assert diag['http_status'] == 429 and diag['error_type'] == 'rate_limit_error'
+        assert diag['error_code'] == 'enforced_spend_limit_reached' and diag['retry_after_seconds'] == 7
+        assert store.db.execute("SELECT status FROM connection_checks WHERE user_id=? AND kind='anthropic'", (alice,)).fetchone()[0] == 'budget_exhausted'
     with TestClient(create_app(db, key)) as client:
         sign_in(client)
         detail = client.get('/runs/' + identity).text
-        assert 'In-flight budget' in detail and 'In-flight budget exhausted' in detail and SECRET not in detail
+        assert 'Rate limit' in detail and 'Workspace spend limit reached' in detail and SECRET not in detail
 
 
-def test_unconfirmed_402_maps_unknown_metadata_safely_and_does_not_email_or_poison_key(platform):
+def test_unknown_error_metadata_maps_safely_and_does_not_poison_key(platform):
     db, key, alice, _ = platform
     with Store(db) as store:
         setup(store, key, alice, telegram=False)
-        identity, calls, _ = fail_run(
-            store, key, alice, status=402,
-            body={'error': {'message': SECRET, 'metadata': {'limit_source': SECRET, 'reason': SECRET}}})
+        identity, calls, _ = fail_run(store, key, alice, status=418, error_type=SECRET, error_code=SECRET)
         assert len(calls) == 1
         row = store.db.execute('SELECT progress_json, error FROM app_runs WHERE id=?', (identity,)).fetchone()
-        assert json.loads(row['progress_json'])['failure_code'] == 'openrouter_payment_rejected'
+        assert json.loads(row['progress_json'])['failure_code'] == 'provider_error'
         assert SECRET not in row['error']
         diag_raw = store.db.execute('SELECT diagnostics_json FROM usage_ledger WHERE run_id=?', (identity,)).fetchone()[0]
         assert SECRET not in diag_raw
         diag = json.loads(diag_raw)
-        assert diag['limit_source'] == 'other' and diag['error_reason'] == 'other'
-        assert not store.db.execute('SELECT 1 FROM email_deliveries WHERE user_id=?', (alice,)).fetchone()
-        assert not store.db.execute("SELECT 1 FROM connection_checks WHERE user_id=? AND kind='openrouter'", (alice,)).fetchone()
+        assert diag['error_type'] == 'other' and diag['error_code'] == 'other'
+        assert not store.db.execute("SELECT 1 FROM connection_checks WHERE user_id=? AND kind='anthropic'", (alice,)).fetchone()
 
 
 def test_overview_failure_alert_can_be_dismissed_per_run_and_reappears_on_newer_failure(platform):
@@ -419,7 +403,7 @@ def test_overview_failure_alert_can_be_dismissed_per_run_and_reappears_on_newer_
             store.db.execute("INSERT INTO workspace_state(user_id,setup_complete) VALUES (?,1) ON CONFLICT(user_id) DO UPDATE SET setup_complete=1", (alice,))
             store.db.execute("DELETE FROM connection_checks WHERE user_id=?", (alice,))
         scheduling.save(store, alice, False, 1)
-        second_run, _, _ = fail_run(store, key, alice, status=500)
+        second_run, _, _ = fail_run(store, key, alice, status=529)
         assert second_run != first_run
     with TestClient(create_app(db, key)) as client:
         sign_in(client)
@@ -442,14 +426,14 @@ def test_overview_failure_alert_can_be_dismissed_per_run_and_reappears_on_newer_
         s.monthly_budget = 10.0
         store.save_settings(alice, s)
         month = time.strftime('%Y-%m', time.gmtime())
-        store.db.execute("INSERT INTO usage_ledger (user_id,run_id,provider,reserved_usd,charged_usd,status,created_at) VALUES (?,?,?,0,7.5,'complete',?)", (alice, second_run, 'openrouter:test', f'{month}-15T10:00:00Z'))
+        store.db.execute("INSERT INTO usage_ledger (user_id,run_id,provider,reserved_usd,charged_usd,status,created_at) VALUES (?,?,?,0,7.5,'complete',?)", (alice, second_run, 'anthropic:test', f'{month}-15T10:00:00Z'))
     with TestClient(create_app(db, key)) as client:
         sign_in(client)
         html75 = client.get('/overview').text
         assert 'class="tag tone-review" data-budget-percent>75%</span>' in html75
     with Store(db) as store, store.transaction():
         month = time.strftime('%Y-%m', time.gmtime())
-        store.db.execute("INSERT INTO usage_ledger (user_id,run_id,provider,reserved_usd,charged_usd,status,created_at) VALUES (?,?,?,0,1.7,'complete',?)", (alice, second_run, 'openrouter:test', f'{month}-16T10:00:00Z'))
+        store.db.execute("INSERT INTO usage_ledger (user_id,run_id,provider,reserved_usd,charged_usd,status,created_at) VALUES (?,?,?,0,1.7,'complete',?)", (alice, second_run, 'anthropic:test', f'{month}-16T10:00:00Z'))
         active_id = store.enqueue(alice, 'pipeline')
     with TestClient(create_app(db, key)) as client:
         sign_in(client)
@@ -480,7 +464,7 @@ def test_overview_failure_alert_can_be_dismissed_per_run_and_reappears_on_newer_
 
 def test_failure_email_and_alert_actions_use_current_connector_routes():
     from job_radar.platform import email_digests, run_alerts
-    assert run_alerts.action('openrouter_invalid') == {'href': '/connections?section=keys', 'label': 'Connectors'}
+    assert run_alerts.action('anthropic_invalid') == {'href': '/connections?section=keys', 'label': 'Connectors'}
     assert run_alerts.action('telegram_invalid') == {'href': '/connections?section=notifications#telegram-custom', 'label': 'Notifications'}
     base = {
         'run_id': '00000000-0000-0000-0000-000000000001',

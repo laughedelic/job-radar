@@ -103,7 +103,7 @@ def workspace(platform, payload):  # noqa: F811
         notes.save(store, bob, 1, 'Bob company note')
         record, _ = applications.create_manual(store, alice, {'title': 'External Staff Role', 'company': 'Orbit', 'stage': 'screening', 'note': 'Referral'})
         bob_record, _ = applications.create_manual(store, bob, {'title': 'Bob External', 'company': 'Elsewhere'})
-        store.save_secret(alice, 'openrouter', 'synthetic-secret-not-for-mcp', Vault(key))
+        store.save_secret(alice, 'anthropic', 'synthetic-secret-not-for-mcp', Vault(key))
     return db, alice, bob, hidden_id, record['id'], bob_record['id']
 
 

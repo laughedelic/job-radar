@@ -28,9 +28,9 @@ def test_guide_configuration_navigation_and_reflow(browser_factory, browser_arti
         page.goto(origin+'/overview')
         warning = page.locator('.overview-configuration')
         expect(warning).to_be_visible()
-        expect(warning.locator('.configuration-missing [data-setup-part="openrouter"]')).to_be_visible()
+        expect(warning.locator('.configuration-missing [data-setup-part="anthropic"]')).to_be_visible()
         assert not warning.locator('.configuration-ready').evaluate('e => e.open')
-        expect(warning.locator('[data-setup-part="openrouter"] input')).not_to_be_checked()
+        expect(warning.locator('[data-setup-part="anthropic"] input')).not_to_be_checked()
         assert warning.locator('input').evaluate_all('items => items.every(i => i.disabled && !i.name)')
         # The overview warning uses the existing yellow/ochre notice token.
         assert warning.evaluate('e => getComputedStyle(e).borderInlineStartColor') == 'rgb(224, 188, 112)'

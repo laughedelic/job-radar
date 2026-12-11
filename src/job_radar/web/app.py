@@ -98,6 +98,8 @@ def create_app(db_path=None, key_path=None, secure_cookies=None):
             return sessions.renew(store, token, force=force)
     app.state.secure_cookies=secure_cookies
     app.state.connection_transport=None
+    # Anthropic key checks use the SDK's own HTTP stack; tests inject a transport here.
+    app.state.anthropic_transport=None
     google_config=google_auth.Config.environment(public_origin)
     if google_config and google_config.origin.startswith('https:') and not secure_cookies:
         raise ValueError('Google sign-in on HTTPS requires Secure cookies')
@@ -387,7 +389,7 @@ def create_app(db_path=None, key_path=None, secure_cookies=None):
             draft=getattr(request.state,'safe_form',{})
             if path in {'/schedule','/connections/schedule'}:
                 response=await schedule_page(request)
-            elif path=='/budget' or (path=='/connections/ai' and any(k in draft for k in ('run_budget','monthly_budget')) and not any(k in draft for k in ('screening','openrouter_model','openrouter_jev_model','summaries','reject_threshold'))):
+            elif path=='/budget' or (path=='/connections/ai' and any(k in draft for k in ('run_budget','monthly_budget')) and not any(k in draft for k in ('screening','ai_model','screening_model','ai_effort','summaries','reject_threshold'))):
                 response=await budget_page(request)
             elif path.startswith('/evaluation') or path in {'/connections/ai','/connections/queue'}:
                 response=await evaluation_page(request)
@@ -433,7 +435,7 @@ def create_app(db_path=None, key_path=None, secure_cookies=None):
     @app.exception_handler(ValidationError)
     async def invalid(request, exc):
         errors={}
-        safe_messages={'Maximum salary must be at least the minimum','Fresh window must not exceed the automatic age limit','Choose a supported OpenRouter model','Labels need distinct options','Invalid label option'}
+        safe_messages={'Maximum salary must be at least the minimum','Fresh window must not exceed the automatic age limit','Choose a supported Claude model','Labels need distinct options','Invalid label option'}
         for error in exc.errors(include_input=False,include_url=False):
             field='.'.join(str(part) for part in error['loc']) or 'form'
             reason=error.get('msg','Check this value.')

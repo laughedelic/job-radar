@@ -24,6 +24,7 @@ from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import empty_platform as platform, sign_in
 from test_search_suggestions import enqueue, response, source_factory
+from anthropic_fakes import client as fake_client
 
 CV_TEXT = 'PRIVATE_CV_EXPERIENCE: Built distributed Python services and PostgreSQL platforms.'
 
@@ -551,10 +552,10 @@ def test_generator_uses_cv_and_enrichment_but_not_filtering_notes(platform,parse
     def ai(request):captured.append(json.loads(request.content));return response()
     with Store(db) as store:
         store.save_settings(alice,Settings(background='Experience beyond the CV.',additional_skills='Extra Rust skills.',education='Additional systems training.',target_roles='Backend ownership',filtering_notes='DO_NOT_SEND_FILTER',search_notes='Useful infrastructure title variants.'))
-        store.save_secret(alice,'openrouter','synthetic-development-only',Vault(key))
+        store.save_secret(alice,'anthropic','synthetic-development-only',Vault(key))
         cv.replace(store,Vault(key),alice,'none','cv.docx',docx_bytes(),CV_TEXT)
         settings=store.settings(alice);ident=enqueue(store,alice)
-        with httpx.Client(transport=httpx.MockTransport(ai)) as client:
+        with fake_client(ai) as client:
             assert search_suggestions.execute(store,Vault(key),store.claim(),client=client,source_factory=source_factory(payload,[]))=='complete'
         sent=json.dumps(captured)
         assert CV_TEXT in sent and 'Experience beyond the CV.' in sent and 'Extra Rust skills.' in sent
@@ -582,7 +583,7 @@ def test_submenus_merge_only_owned_section_and_new_setup_requires_cv(platform,pa
         with Store(db) as store:
             assert not profile.ready(store.settings(alice))
             assert not store.settings(bob).additional_skills
-            assert store.settings(alice).run_budget==.5
+            assert store.settings(alice).run_budget==2
         assert upload(client,csrf).status_code==200
         with Store(db) as store:
             assert profile.ready(store.settings(alice))
@@ -687,10 +688,10 @@ def test_unreadable_cv_stops_before_provider_spending(platform,mode):
         cv.replace(store,Vault(key),alice,'none','cv.docx',docx_bytes(),CV_TEXT)
         settings=store.settings(alice);settings.cv_context.text_ciphertext='x'*100
         store.save_settings(alice,settings)
-        store.save_secret(alice,'openrouter','synthetic-credential',Vault(key))
+        store.save_secret(alice,'anthropic','synthetic-credential',Vault(key))
         ident=enqueue(store,alice) if mode=='suggest_searches' else store.enqueue(alice,'evaluate')
         def forbidden(_):raise AssertionError('A bad CV must not reach the provider')
-        with httpx.Client(transport=httpx.MockTransport(forbidden)) as client:
+        with fake_client(forbidden) as client:
             execute_run(store,Vault(key),store.claim(),client=client)
         error=store.db.execute('SELECT error FROM app_runs WHERE id=?',(ident,)).fetchone()[0]
         assert 'could not be unlocked' in error

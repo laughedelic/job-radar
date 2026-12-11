@@ -86,7 +86,7 @@ def customization_checklist(settings, generated, *, has_key, budget_available, s
         row('target-role', 'Target role', '/preferences/target-role', len(current['target-role'].strip()) >= 3, empty='Missing'),
         row('location', 'Location preferences', '/preferences/location', True,
             detail='; '.join(p['name'] + ': ' + p['value'] for p in location_summary) + '. Used on the next run.'),
-        row('connection', 'OpenRouter key', '/connections?section=keys', has_key, compare=False, empty='Missing', filled='Saved'),
+        row('connection', 'Anthropic API key', '/connections?section=keys', has_key, compare=False, empty='Missing', filled='Saved'),
         row('budget', 'AI budget', '/budget', budget_available, compare=False, empty='Unavailable'),
     ]
     optional = [

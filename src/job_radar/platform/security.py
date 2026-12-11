@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 PASSWORDS = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
 DUMMY_HASH = PASSWORDS.hash(secrets.token_urlsafe(24))
-SECRET_KINDS = {"openrouter", "telegram", "freehire"}
+SECRET_KINDS = {"anthropic", "telegram", "freehire"}
 APP_SECRET_KINDS = {"shared_telegram_bot"}
 APP_SECRET_OWNER = "__app__"
 TELEGRAM_TOKEN_SAFE_RE = re.compile(r"^[A-Za-z0-9:_-]{1,4000}$")

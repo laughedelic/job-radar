@@ -1,6 +1,6 @@
 # Development account & AI credentials
 
-Isolated branch stacks can optionally provision a single development admin account and OpenRouter/Telegram settings from an ignored `.env` file (`0600`). Production `web` and `worker` containers never read `TEST_*` variables.
+Isolated branch stacks can optionally provision a single development admin account and Anthropic/Telegram settings from an ignored `.env` file (`0600`). Production `web` and `worker` containers never read `TEST_*` variables.
 
 ## Configure `.env` (mode `0600`, ignored by Git)
 
@@ -8,10 +8,10 @@ Isolated branch stacks can optionally provision a single development admin accou
 JOB_RADAR_DEV_BOOTSTRAP=true
 TEST_USER_EMAIL=dev@example.test
 TEST_USER_PASSWORD='choose-a-unique-development-password'
-TEST_OPENROUTER_API_KEY='your-development-key'
+TEST_ANTHROPIC_API_KEY='your-development-key'
 TEST_SCREENING=jev
-TEST_JEV_MODEL=typesafe/jev-1.14
-TEST_LLM_MODEL=openai/gpt-6-luna
+TEST_SCREENING_MODEL=claude-haiku-5-5
+TEST_LLM_MODEL=claude-sonnet-5-5
 TEST_SUMMARIES=true
 TEST_RUN_BUDGET=0.10
 TEST_MONTHLY_BUDGET=1
@@ -21,7 +21,7 @@ TEST_TELEGRAM_CHAT_ID=
 ```
 
 - Single-quote values containing spaces or `#`; `$` is treated literally (no shell interpolation).
-- Use a dedicated OpenRouter key with a small spending limit. Normal users always save their own keys in **Connectors**.
+- Use a dedicated Anthropic API key with a small spending limit (set it in the Claude Console). Normal users always save their own keys in **Connectors**.
 - `TEST_TELEGRAM_CHAT_ID` must be your personal chat ID (not the bot's ID from `getMe`).
 
 ## Run branch bootstrap
@@ -45,7 +45,7 @@ JOB_RADAR_ENV=development uv run job-radar \
 
 ## Model routing & cache notes
 
-- **OpenRouter only**: Jev 1.14 (`typesafe/jev-1.14`) handles fast first-pass screening; GPT-6 Luna (`openai/gpt-6-luna`, `low` reasoning) is the default verification/summarization model. DeepSeek V4 Flash and Qwen3.8 Flash are also allowlisted in `src/job_radar/platform/providers.py`.
-- **Two-stage caches**: Jev screening (`SCREENING_VERSION`) and final assessments (`EVALUATOR_VERSION`) cache independently. Changing weights, queue limits, queries, timezone, or notification settings never invalidates AI caches.
+- **Anthropic only**: Claude Haiku 5.5 (`claude-haiku-5-5`) handles fast first-pass screening; Claude Sonnet 5.5 (`claude-sonnet-5-5`, `low` effort) is the default verification/summarization model and Claude Opus 5.5 (`claude-opus-5-5`) drafts searches. The allowlist and prices live in `src/job_radar/platform/providers.py`.
+- **Two-stage caches**: Screening (`SCREENING_VERSION`) and final assessments (`EVALUATOR_VERSION`) cache independently. Changing weights, queue limits, queries, timezone, or notification settings never invalidates AI caches.
 - **Triage**: Confirmed requirement failures at or above your mismatch confidence threshold route to **AI mismatch**; uncertain/low-confidence requirements and product anti-interest cautions route to **Needs human review**.
-- **Budgets**: Estimated costs (including thinking tokens) are reserved atomically before paid calls; set a key-level spending limit in OpenRouter as well.
+- **Budgets**: Estimated costs (including thinking tokens) are reserved atomically before paid calls; set a spending limit in the Claude Console as well.

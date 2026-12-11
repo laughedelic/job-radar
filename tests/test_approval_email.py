@@ -165,7 +165,7 @@ def test_email_contains_login_and_own_keys_in_text_and_html_without_access_token
     assert parsed['To']=='new@example.test' and parsed['From']=='Job Radar <sender@example.test>'
     for part in [parsed.get_body(preferencelist=('plain',)),parsed.get_body(preferencelist=('html',))]:
         text=part.get_content()
-        assert 'https://jobs.example.test/login' in text and 'OpenRouter API key' in text and 'Telegram is optional' in text
+        assert 'https://jobs.example.test/login' in text and 'Anthropic API key' in text and 'Telegram is optional' in text
         assert '/join/' not in text and 'password' not in text
     assert 'private-smtp-password' not in raw.decode() and 'private-smtp-password' not in repr(config)
 
