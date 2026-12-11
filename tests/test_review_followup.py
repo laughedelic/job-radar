@@ -18,7 +18,7 @@ from job_radar.platform.security import Vault
 from job_radar.platform.store import Store
 from job_radar.platform.workspace import Baselines
 from test_dashboard import platform, run_job
-from test_openrouter import reply
+from anthropic_fakes import client as fake_client, content, envelope, is_screening, kind, replace_content, reply
 
 
 def correct(store, owner, value):
@@ -29,11 +29,13 @@ def correct(store, owner, value):
 
 
 def screening_failure(request):
-    data = reply(request).json()
-    if request.url.path.endswith('systemone'):
-        data['answers']['location'] = {'choice': 'unmet', 'confidence': .99}
-        data['answers']['location__evidence'] = {'choice': 'p1', 'confidence': .99}
-    return httpx.Response(200, json=data)
+    response = reply(request)
+    if not is_screening(request):
+        return response
+    data = content(response)
+    data['answers']['location'] = {'choice': 'unmet', 'confidence': .99}
+    data['answers']['location__evidence'] = {'choice': 'p1', 'confidence': .99}
+    return replace_content(response, data)
 
 
 @pytest.mark.parametrize('value,requests,excluded', [('met', 2, 0), ('unknown', 2, 0), ('unmet', 1, 1)])
@@ -46,16 +48,16 @@ def test_live_corrections_govern_brief_selection_and_run_counters(platform, valu
         settings.screening, settings.auto_reject = 'jev', True
         store.save_settings(owner, settings)
         vault = Vault(key)
-        store.save_secret(owner, 'openrouter', 'fake-openrouter-only', vault)
+        store.save_secret(owner, 'anthropic', 'fake-anthropic-only-key', vault)
         if not during_screening:
             correct(store, owner, value)
         def transport(request):
-            calls.append(request.url.path)
-            if during_screening and request.url.path.endswith('systemone'):
+            calls.append(kind(request))
+            if during_screening and is_screening(request):
                 with Store(db) as other:
                     correct(other, owner, value)
             return screening_failure(request)
-        with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        with fake_client(transport) as client:
             status, run = run_job(store, vault, owner, client)
         assert status == 'complete' and len(calls) == requests
         progress = json.loads(store.db.execute('SELECT progress_json FROM app_runs WHERE id=?', (run['id'],)).fetchone()[0])
@@ -69,24 +71,24 @@ def test_correcting_a_skipped_brief_recovers_without_repeating_screening(platfor
     db, key, owner, _ = platform
     calls, baselines = [], Baselines()
     def transport(request):
-        calls.append(request.url.path)
+        calls.append(kind(request))
         return screening_failure(request)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+    with Store(db) as store, fake_client(transport) as client:
         correct(store, owner, 'unmet')  # Only explicit corrections can skip verification.
         settings = store.settings(owner)
         settings.screening = 'jev'
         store.save_settings(owner, settings)
         vault = Vault(key)
-        store.save_secret(owner, 'openrouter', 'fake-openrouter-only', vault)
+        store.save_secret(owner, 'anthropic', 'fake-anthropic-only-key', vault)
         assert run_job(store, vault, owner, client)[0] == 'complete'
         current = inbox(store, owner, baselines=baselines, full=False)[0]
         assert not current['pending'] and current['assessment']['stage'] == 'brief_skipped'
         correct(store, owner, 'met')
         current = inbox(store, owner, baselines=baselines, full=False)[0]
         assert current['pending'] and plan_queue(store, owner, settings).selected
-        assert calls == ['/api/v1/systemone']  # Reading/editing never starts work.
+        assert calls == ['screening']  # Reading/editing never starts work.
         assert run_job(store, vault, owner, client)[0] == 'complete'
-        assert calls == ['/api/v1/systemone', '/api/v1/chat/completions']
+        assert calls == ['screening', 'text']
         assert not inbox(store, owner, baselines=baselines, full=False)[0]['pending']
         assert run_job(store, vault, owner, client)[0] == 'complete'
         assert len(calls) == 2
@@ -142,14 +144,15 @@ def test_explicit_attendance_overrides_remote_source_tags_without_cli_cache_coup
 
 
 @pytest.mark.parametrize('answer', ['fit', 'fit__evidence', '__benefit_bonus', '__benefit_equity__evidence', '__product_caution'])
-@pytest.mark.parametrize('invalid', [-.1, 1.01, 2, float('nan'), float('inf'), 10**400])
+# NaN and infinity cannot arrive: the JSON parser rejects non-finite numbers first.
+@pytest.mark.parametrize('invalid', [-.1, 1.01, 2, 10**400])
 def test_each_jev_confidence_is_bounded_before_combining(row, answer, invalid):
     settings = Settings(product_anti_interests='Gambling', criteria=[Criterion(id='fit', name='Fit', kind='rating', instructions='Compare explicit technical scope.')])
     answers = {'fit':{'score':1.6, 'confidence':.99}, 'fit__evidence':{'choice':'p1', 'confidence':.99}}
     answers.setdefault(answer, {})['confidence'] = invalid
-    with httpx.Client() as client:
+    with fake_client(reply) as client:
         evaluator = Evaluator(None, None, 'owner', 'run', settings, client=client)
-        evaluator.request = lambda *_: {'answers':answers}
+        evaluator.request = lambda *_: envelope({'answers':answers})
         if answer.startswith('__'):
             result = evaluator.jev(context(row, settings))
             field = 'product_caution' if answer.startswith('__product_') else 'equity' if 'equity' in answer else 'bonus'
@@ -162,9 +165,9 @@ def test_each_jev_confidence_is_bounded_before_combining(row, answer, invalid):
 @pytest.mark.parametrize('invalid', [-1, 2.01, 10**400])
 def test_jev_rejects_invalid_score_scale_before_float_conversion(row, invalid):
     settings = Settings(criteria=[Criterion(id='fit', name='Fit', kind='rating', instructions='Compare explicit technical scope.')])
-    with httpx.Client() as client:
+    with fake_client(reply) as client:
         evaluator = Evaluator(None, None, 'owner', 'run', settings, client=client)
-        evaluator.request = lambda *_: {'answers':{'fit':{'score':invalid}, 'fit__evidence':{'choice':'p1'}}}
+        evaluator.request = lambda *_: envelope({'answers':{'fit':{'score':invalid}, 'fit__evidence':{'choice':'p1'}}})
         with pytest.raises(JobAssessmentError):
             evaluator.jev(context(row, settings))
 
@@ -192,8 +195,8 @@ def test_concurrent_key_creators_publish_only_complete_keys_and_use_one_winner(t
         release.set()
         thread.join(5)
     assert not thread.is_alive() and not errors and len(values) == 1
-    encrypted = values[0].encrypt('owner', 'openrouter', 'private-test-key')
-    assert second.decrypt('owner', 'openrouter', encrypted) == 'private-test-key'
+    encrypted = values[0].encrypt('owner', 'anthropic', 'private-test-key')
+    assert second.decrypt('owner', 'anthropic', encrypted) == 'private-test-key'
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not list(tmp_path.glob('.master.key.*'))
 
@@ -208,7 +211,7 @@ security.Vault(sys.argv[1])
     result = subprocess.run([sys.executable, '-c', script, str(path)], check=False, capture_output=True)
     assert result.returncode == 7 and not path.exists()
     vault = Vault(path)
-    assert Vault(path).decrypt('owner', 'openrouter', vault.encrypt('owner', 'openrouter', 'test-key')) == 'test-key'
+    assert Vault(path).decrypt('owner', 'anthropic', vault.encrypt('owner', 'anthropic', 'test-key')) == 'test-key'
 
 
 @pytest.mark.parametrize('symlink', [False, True])

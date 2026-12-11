@@ -15,14 +15,15 @@ from job_radar.platform.cv_contract import CVError
 from job_radar.platform.evaluation import BudgetReached, Evaluator, JobAssessmentError, ProviderError
 from job_radar.platform.models import Settings, fingerprint
 from job_radar.platform.provider_protocol import ObjectJSONError, object_json, schema_metadata
-from job_radar.platform.providers import OPENROUTER_MODELS, OPENROUTER_SEARCH_MODELS, strict_schema
+from job_radar.platform.providers import CLAUDE_MODELS, DEFAULT_SEARCH_MODEL, SEARCH_MODELS, strict_schema
 from job_radar.platform.security import digest
 from job_radar.platform.telegram import http_url
 from job_radar.storage.repository import now
 
 MODE = 'suggest_searches'
-MODEL = 'openai/gpt-6.2-sol'
-SOL_MAX_OUTPUT = 12000
+MODEL = DEFAULT_SEARCH_MODEL
+# Includes adaptive thinking tokens.
+SEARCH_MAX_OUTPUT = 16000
 ENDPOINT = 'https://freehire.me/api/v1/agent/jobs/search'
 PROFILE_FIELDS = ('background', 'additional_skills', 'target_roles', 'education', 'search_notes')
 # Reviewed source vocabulary. Unknown categories must never silently widen collection.
@@ -264,8 +265,8 @@ def enqueue(store, user_id, token, expected_profile, expected_plan):
             raise ValueError('Complete your CV and target role in Your profile first.')
         if expected_profile != profile_hash(settings) or expected_plan != search_presets.plan_version(settings):
             raise ValueError('Your profile or searches changed. Reload before generating suggestions.')
-        if not store.db.execute("SELECT 1 FROM user_secrets WHERE user_id=? AND kind='openrouter'", (user_id,)).fetchone():
-            raise ValueError('Add your OpenRouter key in Connectors first.')
+        if not store.db.execute("SELECT 1 FROM user_secrets WHERE user_id=? AND kind='anthropic'", (user_id,)).fetchone():
+            raise ValueError('Add your Anthropic API key in Connectors first.')
         if settings.run_budget <= 0 or store.spending(user_id) >= settings.monthly_budget:
             raise ValueError('Increase your run or monthly budget before generating suggestions.')
         if store.db.execute("SELECT 1 FROM app_runs WHERE user_id=? AND status IN ('queued','running','cancel_requested')", (user_id,)).fetchone():
@@ -345,8 +346,8 @@ def present(row, settings, *, initialized=True):
     if not row:
         return None
     frozen = Settings.model_validate_json(row['settings_json'])
-    model_id = frozen.search_generation_model or frozen.openrouter_model
-    model_meta = OPENROUTER_SEARCH_MODELS.get(model_id) or OPENROUTER_MODELS.get(model_id)
+    model_id = frozen.search_generation_model or MODEL
+    model_meta = CLAUDE_MODELS.get(model_id)
     result = row | {'stale': stale(row, settings), 'pending': row['status'] in {'queued', 'running', 'cancel_requested'},
                     'draft': None, 'previews': [], 'applied': False, 'invalid_filters': invalid_filters(row), 'model': model_meta[0] if model_meta else model_id}
     if row['result_json']:
@@ -370,8 +371,7 @@ def present(row, settings, *, initialized=True):
 
 
 def payload(settings, *, cv_text=''):
-    model = settings.search_generation_model or settings.openrouter_model
-    _, inp, out = OPENROUTER_SEARCH_MODELS[model]
+    model = settings.search_generation_model or MODEL
     prefs = settings.search_preferences
     limit = 10
     schema = RolePlan.model_json_schema()
@@ -415,11 +415,9 @@ def payload(settings, *, cv_text=''):
         'The following worked examples illustrate the contract, not additional candidate evidence. '
         'Generate titles only for the actual supplied profile; never copy an example role unless it fits that profile.\n'
         + json.dumps(EXAMPLES, ensure_ascii=False))
-    return {'model': model, 'messages': [{'role': 'system', 'content': instructions}, {'role': 'user', 'content': json.dumps(prompt, ensure_ascii=False)}],
-        'max_tokens': SOL_MAX_OUTPUT if model == MODEL else 4000,
-        'reasoning': {'effort': 'medium', 'exclude': True} if model == MODEL else {'enabled': False},
-        'response_format': {'type': 'json_schema', 'json_schema': {'name': 'search_role_plan', 'strict': True, 'schema': strict_schema(schema)}},
-        'provider': {'require_parameters': True, 'allow_fallbacks': False, 'max_price': {'prompt': inp, 'completion': out, 'request': 0}}}
+    return {'model': model, 'max_tokens': SEARCH_MAX_OUTPUT, 'system': instructions,
+        'messages': [{'role': 'user', 'content': json.dumps(prompt, ensure_ascii=False)}],
+        'output_config': {'effort': 'medium', 'format': {'type': 'json_schema', 'schema': strict_schema(schema)}}}
 
 
 def execute(store, vault, run, *, client=None, source_factory=None):
@@ -452,16 +450,15 @@ def execute(store, vault, run, *, client=None, source_factory=None):
         check()
         phase = 'finish'
         try:
-            answer = data['choices'][0]
-            if answer.get('finish_reason') == 'length':
+            if data['stop_reason'] == 'max_tokens':
                 evaluator.diagnostic('finish')
                 raise ProviderError('Search generation reached its output limit before completing the plan. No draft was applied and no automatic paid retry was made.')
-            if answer['message'].get('refusal'):
+            if data['stop_reason'] == 'refusal':
                 evaluator.diagnostic('refusal')
                 raise ProviderError('The model declined to generate a search plan. No draft was applied and no automatic paid retry was made.')
-            if answer.get('finish_reason') != 'stop':
+            if data['stop_reason'] != 'end_turn':
                 raise ValueError
-            content = answer['message'].get('content')
+            content = data['text']
             if not isinstance(content, str) or not content.strip():
                 phase = 'empty_content'
                 raise ValueError

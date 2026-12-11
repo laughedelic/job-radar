@@ -13,6 +13,7 @@ from job_radar.platform.security import Vault
 from job_radar.filtering.classifier import VERSION
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
+from anthropic_fakes import envelope
 
 
 def rating(cid, weight):
@@ -86,8 +87,8 @@ def test_both_provider_contracts_support_optional_checks_without_live_calls(plat
         evaluator=Evaluator(store,Vault(key),alice,'mock-only',settings)
         def request(kind,payload):
             captured.update(payload)
-            if kind=='jev':return {'answers':{'language_fit':{'choice':'not_applicable','confidence':.9},'language_fit__evidence':{'choice':'p1','confidence':.9}}}
-            return {'choices':[{'finish_reason':'stop','message':{'content':json.dumps({'findings':[{'criterion_id':'language_fit','value':'not_applicable','confidence':.9,'evidence':['p1']} ]})}}]}
+            if kind=='jev':return envelope({'answers':{'language_fit':{'choice':'not_applicable','confidence':.9},'language_fit__evidence':{'choice':'p1','confidence':.9}}})
+            return envelope({'findings':[{'criterion_id':'language_fit','value':'not_applicable','confidence':.9,'evidence':['p1']}]})
         evaluator.request=request
         state=context(row,settings)
         try:result=getattr(evaluator,stage)(state)
@@ -95,8 +96,8 @@ def test_both_provider_contracts_support_optional_checks_without_live_calls(plat
         assert result.findings[0].value=='not_applicable'
         assert 'Language requirements check' in state['instructions']
         assert 'mark the enabled Hiring eligibility (location) requirement unknown' not in state['instructions']
-        if stage=='jev':assert 'not_applicable' in captured['questions']['language_fit']['criteria']
-        else:assert 'not_applicable is also allowed' in captured['messages'][0]['content']
+        if stage=='jev':assert 'not_applicable' in json.loads(captured['messages'][-1]['content'])['questions']['language_fit']['criteria']
+        else:assert 'not_applicable is also allowed' in captured['system']
         assert not store.db.execute('SELECT 1 FROM usage_ledger').fetchone()
 
 

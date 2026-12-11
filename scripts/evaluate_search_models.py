@@ -20,17 +20,17 @@ from pydantic import ValidationError
 
 from job_radar.platform import cv, search_suggestions
 from job_radar.platform.cv_contract import CVSnapshot
-from job_radar.platform.evaluation import BudgetReached, Evaluator, MAX_OUTPUT, ProviderError
+from job_radar.platform.evaluation import BudgetReached, Evaluator, ProviderError
 from job_radar.platform.models import Settings
 from job_radar.platform.provider_protocol import object_json
-from job_radar.platform.providers import OPENROUTER_SEARCH_MODELS
+from job_radar.platform.providers import prices
 from job_radar.platform.security import Vault
 from job_radar.platform.store import Store
 from job_radar.storage.repository import now
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/fixtures/search-model-profiles.json'
-MODELS = ('openai/gpt-6-luna', 'openai/gpt-6.2-sol')
+MODELS = ('claude-sonnet-5-5', 'claude-opus-5-5')
 
 
 def tokens(text):
@@ -72,6 +72,13 @@ def request_payload(settings, cv_text, model):
     return search_suggestions.payload(settings.model_copy(update={'search_generation_model': model}), cv_text=cv_text)
 
 
+def reservation(payload, model):
+    """The same conservative byte-count reservation the evaluator makes."""
+    upper_input = len(json.dumps(payload, ensure_ascii=False).encode()) + 4000
+    rate = prices(model, upper_input)
+    return (upper_input * rate[0] + payload['max_tokens'] * rate[1]) / 1_000_000
+
+
 def summarize(records):
     result = {}
     for model in MODELS:
@@ -102,8 +109,8 @@ def execute_pilot(cases, output, budget, credential, *, client=None, directory=N
     report = {'created_at': now(), 'kind': 'synthetic_search_generation_pilot', 'budget_usd': budget,
         'cases': cases, 'fixture_sha256': hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest(),
         'source_sha256': hashlib.sha256((ROOT/'src/job_radar/platform/search_suggestions.py').read_bytes()).hexdigest(),
-        'reasoning': {MODELS[0]: 'disabled (comparison)', MODELS[1]: 'medium; excluded from returned content'},
-        'max_output_tokens': {MODELS[0]: 4000, MODELS[1]: MAX_OUTPUT},
+        'effort': {model: 'medium' for model in MODELS},
+        'max_output_tokens': {model: search_suggestions.SEARCH_MAX_OUTPUT for model in MODELS},
         'retries': 0, 'source_requests': 0, 'records': [], 'stop_reason': None,
         'private_state_directory': directory.name}
     def checkpoint():
@@ -115,7 +122,7 @@ def execute_pilot(cases, output, budget, credential, *, client=None, directory=N
     with Store(directory/'pilot.sqlite3') as store:
         vault = Vault(directory/'master.key')
         owner = store.create_user('synthetic-model-eval@example.invalid', secrets.token_urlsafe(32))
-        store.save_secret(owner, 'openrouter', credential, vault)
+        store.save_secret(owner, 'anthropic', credential, vault)
         for index, case in enumerate(cases):
             config = Settings(**case['settings'], run_budget=budget, monthly_budget=budget)
             store.save_settings(owner, config)
@@ -128,9 +135,8 @@ def execute_pilot(cases, output, budget, credential, *, client=None, directory=N
                 settings = Settings.model_validate(base.model_dump() | {'search_generation_model': model})
                 store.save_settings(owner, settings)
                 payload = request_payload(settings, case['cv_text'], model)
-                # Reserve the full output allowance, including reasoning.
-                prices = OPENROUTER_SEARCH_MODELS[model][1:]
-                estimate = ((len(json.dumps(payload, ensure_ascii=False).encode())+4000)*prices[0]+MAX_OUTPUT*prices[1])/1_000_000
+                # Reserve the full output allowance, including thinking.
+                estimate = reservation(payload, model)
                 if store.spending(owner) + estimate > budget:
                     report['stop_reason'] = 'budget_reservation_limit'
                     checkpoint()
@@ -149,15 +155,11 @@ def execute_pilot(cases, output, budget, credential, *, client=None, directory=N
                 systemic = False
                 try:
                     data = evaluator.request('search', payload)
-                    usage = data.get('usage', {})
-                    entry['tokens'] = {k: usage.get(k) for k in ('prompt_tokens','completion_tokens','completion_tokens_details')}
-                    entry['cost_source'] = 'provider_reported' if usage.get('cost') is not None else 'estimated_or_unknown'
                     entry['response_id'] = data.get('id')
-                    choice = data['choices'][0]
-                    if choice['finish_reason'] != 'stop' or choice['message'].get('refusal'):
-                        entry.update(status='invalid_completion', finish=choice['finish_reason'])
+                    if data['stop_reason'] != 'end_turn':
+                        entry.update(status='invalid_completion', finish=data['stop_reason'])
                     else:
-                        raw = object_json(choice['message']['content'])
+                        raw = object_json(data['text'])
                         plan = search_suggestions.RolePlan.model_validate(raw)
                         compiled = search_suggestions.compile_plan(raw, settings)
                         for query in compiled.searches:
@@ -175,10 +177,11 @@ def execute_pilot(cases, output, budget, credential, *, client=None, directory=N
                 finally:
                     evaluator.close()
                     entry['elapsed_seconds'] = round(time.monotonic()-started, 3)
-                    ledger = store.db.execute('SELECT reserved_usd,charged_usd,status,diagnostics_json FROM usage_ledger WHERE run_id=?', (ident,)).fetchone()
+                    ledger = store.db.execute('SELECT reserved_usd,charged_usd,status,input_tokens,output_tokens,diagnostics_json FROM usage_ledger WHERE run_id=?', (ident,)).fetchone()
                     if ledger:
                         entry.update(reserved_usd=ledger['reserved_usd'], charged_usd=ledger['charged_usd'],
-                            ledger_status=ledger['status'], diagnostics_json=ledger['diagnostics_json'])
+                            ledger_status=ledger['status'], diagnostics_json=ledger['diagnostics_json'],
+                            tokens={'input': ledger['input_tokens'], 'output': ledger['output_tokens']})
                 report['records'].append(entry)
                 report['in_flight'] = None
                 with store.transaction():
@@ -198,11 +201,11 @@ def execute_pilot(cases, output, budget, credential, *, client=None, directory=N
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true')
-    parser.add_argument('--budget', type=float, default=.50)
-    parser.add_argument('--output', type=Path, default=ROOT/'reports/search-model-pilot-2026-11-18.json')
+    parser.add_argument('--budget', type=float, default=2.0)
+    parser.add_argument('--output', type=Path, default=ROOT/'reports/search-model-pilot-claude.json')
     args = parser.parse_args()
-    if not 0 < args.budget <= .50:
-        parser.error('Use a positive budget no larger than $0.50.')
+    if not 0 < args.budget <= 5:
+        parser.error('Use a positive budget no larger than $5.')
     cases = json.loads(FIXTURES.read_text())
     estimates = []
     for case in cases:
@@ -211,8 +214,7 @@ def main():
         for model in MODELS:
             settings = Settings(**case['settings'], cv_context=snapshot, search_generation_model=model)
             payload = request_payload(settings, case['cv_text'], model)
-            prices = OPENROUTER_SEARCH_MODELS[model][1:]
-            estimates.append(((len(json.dumps(payload, ensure_ascii=False).encode())+4000)*prices[0]+MAX_OUTPUT*prices[1])/1_000_000)
+            estimates.append(reservation(payload, model))
     print(json.dumps({'mode':'live' if args.live else 'offline_preflight', 'profiles':len(cases), 'planned_requests':len(estimates),
         'per_request_reservation_range_usd':[min(estimates),max(estimates)], 'budget_usd':args.budget}), flush=True)
     if not args.live:
@@ -220,9 +222,9 @@ def main():
     if args.output.exists():
         parser.error('Refusing to overwrite an existing pilot report; choose a new output path.')
     values = dotenv_values(ROOT/'.env', interpolate=False)
-    credential = (values.get('TEST_OPENROUTER_API_KEY') or '').strip()
+    credential = (values.get('TEST_ANTHROPIC_API_KEY') or '').strip()
     if not credential or len(credential) > 4000:
-        parser.error('Configure the existing development TEST_OPENROUTER_API_KEY; it is never printed.')
+        parser.error('Configure the development TEST_ANTHROPIC_API_KEY; it is never printed.')
     report = execute_pilot(cases, args.output, args.budget, credential)
     print(json.dumps({'summary': report['summary'], 'stop_reason': report['stop_reason']}), flush=True)
 

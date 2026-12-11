@@ -167,7 +167,7 @@ def test_deletion_drains_worker_senders_and_purges_only_owner_private_data(platf
     db,key,alice,bob=platform
     with Store(db) as store:
         token=reset_token(store,key,bob)
-        store.save_secret(bob,'openrouter','synthetic-private-key',Vault(key))
+        store.save_secret(bob,'anthropic','synthetic-private-key',Vault(key))
         scheduling.save(store,bob,True,1)
         bid=store.enqueue(bob,'evaluate')
         store.claim()
@@ -293,7 +293,7 @@ def test_overview_counts_are_owner_scoped_schedule_and_costs_are_explicit(platfo
     with Store(db) as store:
         bid=seed_history(store,bob,1)[0]
         scheduling.save(store,alice,False,1)
-        store.save_secret(alice,'openrouter','synthetic-overview-key',Vault(key))
+        store.save_secret(alice,'anthropic','synthetic-overview-key',Vault(key))
         with store.db:
             store.initialize_search(alice)
             store.db.execute('INSERT INTO user_jobs(user_id,job_id,state,updated_at) VALUES (?,?,?,?)',(alice,1,'applied',now()))

@@ -2,22 +2,17 @@
 import json
 import math
 import re
-import zlib
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Literal
 
-import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-PROVIDER_NAMES = {'OpenAI', 'DeepInfra', 'Together', 'Fireworks', 'DeepSeek', 'Z.AI', 'Alibaba'}
 CODES = {
     'requested': 'Request started', 'received': 'Response received',
     'timeout': 'Provider timed out', 'network': 'Connection failed',
     'http_error': 'Provider rejected the request', 'provider_error': 'Provider reported an error',
-    'too_large': 'Provider response exceeded the size limit', 'response_json': 'Response was not valid JSON',
-    'response_encoding': 'Provider content encoding was unsupported or invalid',
     'envelope': 'Response envelope was invalid', 'usage': 'Provider accounting was invalid',
     'finish': 'Model did not finish a final answer', 'refusal': 'Model refused the request',
     'empty_content': 'Model returned no answer text', 'answer_json': 'Answer was not a JSON object',
@@ -25,20 +20,23 @@ CODES = {
     'accepted': 'Validated result',
 }
 SCOPES = {'jev': 'Preliminary screening', 'text': 'Job evaluation', 'search': 'Search suggestions'}
-LIMIT_SOURCES = {
-    'openrouter_credits': 'Account credits',
-    'openrouter_key_limit': 'Key spending limit',
-    'openrouter_in_flight_budget': 'In-flight budget',
-    'openrouter_guardrail_budget': 'Guardrail budget',
-    'openrouter_workspace_budget': 'Workspace budget',
-    'byok': 'BYOK provider',
-    'other': 'Other limit',
+STOP_REASONS = ('end_turn', 'max_tokens', 'stop_sequence', 'tool_use', 'pause_turn', 'refusal', 'unknown')
+# Documented Anthropic error types; anything else is recorded as "other".
+ERROR_TYPES = {
+    'invalid_request_error': 'Invalid request',
+    'authentication_error': 'Authentication',
+    'billing_error': 'Billing',
+    'permission_error': 'Permission',
+    'not_found_error': 'Not found',
+    'request_too_large': 'Request too large',
+    'rate_limit_error': 'Rate limit',
+    'api_error': 'API error',
+    'timeout_error': 'Timeout',
+    'overloaded_error': 'Overloaded',
+    'other': 'Other error',
 }
-ERROR_REASONS = {
-    'in_flight_budget_exhausted': 'In-flight budget exhausted',
-    'insufficient_credits': 'Insufficient credits',
-    'weight_exceeds_budget': 'Request exceeds available credits',
-    'key_limit_exceeded': 'Key limit exceeded',
+ERROR_CODES = {
+    'enforced_spend_limit_reached': 'Workspace spend limit reached',
     'other': 'Other reason',
 }
 PARSE_ERRORS = {
@@ -60,16 +58,16 @@ class Diagnostic(BaseModel):
     scope: Literal['jev', 'text', 'search']
     code: str
     http_status: int | None = Field(default=None, ge=100, le=999)
-    finish: Literal['stop', 'length', 'tool_calls', 'content_filter', 'error', 'unknown'] | None = None
+    finish: Literal[STOP_REASONS] | None = None
     response_bytes: int | None = Field(default=None, ge=0, le=MAX_RESPONSE_BYTES + 1)
     content_chars: int | None = Field(default=None, ge=0, le=MAX_RESPONSE_BYTES)
     schema_fields: list[str] = Field(default_factory=list, max_length=12)
     schema_errors: list[dict[str, str]] = Field(default_factory=list, max_length=12)
     schema_hash: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
-    response_id: str | None = Field(default=None, pattern=r'^gen-[0-9]{1,20}-[A-Za-z0-9]{1,100}$')
+    response_id: str | None = Field(default=None, pattern=r'^msg_[A-Za-z0-9]{1,100}$')
     retry_after_seconds: int | None = Field(default=None, ge=0, le=86400)
-    limit_source: Literal['openrouter_credits', 'openrouter_key_limit', 'openrouter_in_flight_budget', 'openrouter_guardrail_budget', 'openrouter_workspace_budget', 'byok', 'other'] | None = None
-    error_reason: Literal['in_flight_budget_exhausted', 'insufficient_credits', 'weight_exceeds_budget', 'key_limit_exceeded', 'other'] | None = None
+    error_type: Literal[tuple(ERROR_TYPES)] | None = None
+    error_code: Literal[tuple(ERROR_CODES)] | None = None
     parse_error: Literal['invalid_text', 'duplicate_key', 'non_finite', 'nesting', 'trailing_data', 'json_syntax', 'non_object'] | None = None
     job_id: int | None = Field(default=None, gt=0)
     recovery_of: int | None = Field(default=None, gt=0)
@@ -79,8 +77,6 @@ class Diagnostic(BaseModel):
     response_format: Literal['json_schema'] | None = None
     max_output_tokens: int | None = Field(default=None, ge=1, le=32000)
     actual_model: str | None = None
-    actual_provider: str | None = None
-    native_finish: Literal['stop', 'length', 'tool_calls', 'content_filter', 'error', 'unknown'] | None = None
     parse_offset: int | None = Field(default=None, ge=0, le=MAX_RESPONSE_BYTES)
     trailing_chars: int | None = Field(default=None, ge=0, le=MAX_RESPONSE_BYTES)
     trailing_kind: Literal['json_value', 'text', 'unknown'] | None = None
@@ -90,16 +86,9 @@ class Diagnostic(BaseModel):
     @field_validator('actual_model')
     @classmethod
     def known_model(cls, value):
-        from .providers import OPENROUTER_MODELS, OPENROUTER_SEARCH_MODELS, OPENROUTER_JEV_MODELS
-        if value is not None and value not in {*OPENROUTER_MODELS, *OPENROUTER_SEARCH_MODELS, *OPENROUTER_JEV_MODELS, 'other'}:
+        from .providers import CLAUDE_MODELS
+        if value is not None and value not in {*CLAUDE_MODELS, 'other'}:
             raise ValueError('Unknown model reference')
-        return value
-
-    @field_validator('actual_provider')
-    @classmethod
-    def known_provider(cls, value):
-        if value is not None and value not in PROVIDER_NAMES | {'other'}:
-            raise ValueError('Unknown provider reference')
         return value
 
     @field_validator('code')
@@ -126,45 +115,6 @@ class Diagnostic(BaseModel):
             if not 1 <= len(parts) <= 8 or any(p not in SCHEMA_FIELDS | {'unknown'} and not re.fullmatch(r'[0-9]{1,3}', p) for p in parts):
                 raise ValueError('Invalid schema path')
         return errors
-
-
-def metadata(data):
-    """Project an untrusted response into bounded counts and fixed enums."""
-    if not isinstance(data, dict):
-        return {}
-    result = {}
-    from .providers import OPENROUTER_MODELS, OPENROUTER_SEARCH_MODELS, OPENROUTER_JEV_MODELS
-    for key, allowed in (('model', {*OPENROUTER_MODELS, *OPENROUTER_SEARCH_MODELS, *OPENROUTER_JEV_MODELS}), ('provider', PROVIDER_NAMES)):
-        value = data.get(key)
-        if isinstance(value, str):
-            result['actual_' + key] = value if value in allowed else 'other'
-    response_id = data.get('id')
-    if isinstance(response_id, str) and re.fullmatch(r'gen-[0-9]{1,20}-[A-Za-z0-9]{1,100}', response_id):
-        result['response_id'] = response_id
-    choices = data.get('choices')
-    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-        choice = choices[0]
-        finish = choice.get('finish_reason')
-        result['finish'] = finish if isinstance(finish, str) and finish in {'stop', 'length', 'tool_calls', 'content_filter', 'error'} else 'unknown'
-        native = choice.get('native_finish_reason')
-        if isinstance(native, str):
-            result['native_finish'] = native if native in {'stop', 'length', 'tool_calls', 'content_filter', 'error'} else 'unknown'
-        message = choice.get('message')
-        if isinstance(message, dict):
-            content = message.get('content')
-            if isinstance(content, str):
-                result['content_chars'] = min(len(content), MAX_RESPONSE_BYTES)
-    error = data.get('error')
-    if isinstance(error, dict):
-        err_meta = error.get('metadata')
-        if isinstance(err_meta, dict):
-            source = err_meta.get('limit_source')
-            if isinstance(source, str) and source.strip():
-                result['limit_source'] = source if source in LIMIT_SOURCES else 'other'
-            reason = err_meta.get('reason')
-            if isinstance(reason, str) and reason.strip():
-                result['error_reason'] = reason if reason in ERROR_REASONS else 'other'
-    return result
 
 
 SCHEMA_ERROR_TYPES = {'missing', 'extra_forbidden', 'literal_error', 'string_type', 'string_too_short', 'string_too_long',
@@ -258,18 +208,6 @@ def object_json(content):
     return result
 
 
-class ResponseTooLarge(ValueError):
-    def __init__(self, status):
-        self.status = status
-        super().__init__('Provider response exceeded the size limit')
-
-
-class ResponseEncodingError(ValueError):
-    def __init__(self, status):
-        self.status = status
-        super().__init__('Provider content encoding was unsupported or invalid')
-
-
 def retry_delay(value):
     """Optional metadata must never prevent settlement of a valid bill."""
     if not isinstance(value, str) or len(value) > 128:
@@ -284,54 +222,3 @@ def retry_delay(value):
         return min(max(math.ceil((date - datetime.now(UTC)).total_seconds()), 0), 86400)
     except (ValueError, TypeError, OverflowError):
         return None
-
-
-def bounded_response(client, url, secret, payload, *, seconds=90):
-    from job_radar.platform.deadlines import http_deadline
-    with http_deadline(seconds):
-        return _bounded_response(client, url, secret, payload)
-
-
-def _bounded_response(client, url, secret, payload):
-    # Force redirect refusal even when an injected client enables redirects.
-    with client.stream('POST', url, headers={'Authorization': f'Bearer {secret}', 'Accept-Encoding': 'identity'},
-                       json=payload, follow_redirects=False) as response:
-        body = bytearray()
-
-        def append(chunk):
-            if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
-                raise ResponseTooLarge(response.status_code)
-            body.extend(chunk)
-
-        if response.is_stream_consumed:
-            # Prebuffered test/custom transports have already decoded content.
-            for chunk in response.iter_bytes(chunk_size=65536):
-                append(chunk)
-        else:
-            encoding = response.headers.get('Content-Encoding', 'identity').strip().lower()
-            if encoding not in {'identity', 'gzip', 'deflate'}:
-                raise ResponseEncodingError(response.status_code)
-            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS if encoding == 'gzip' else zlib.MAX_WBITS) if encoding != 'identity' else None
-            wire_bytes = 0
-            try:
-                from job_radar.platform.deadlines import check_http_deadline
-                for chunk in response.iter_raw():
-                    check_http_deadline()
-                    wire_bytes += len(chunk)
-                    if wire_bytes > MAX_RESPONSE_BYTES:
-                        raise ResponseTooLarge(response.status_code)
-                    # HTTPX iter_bytes expands gzip before yielding a chunk.
-                    # Bound decoder output itself, before any expanded copy.
-                    append(decoder.decompress(chunk, MAX_RESPONSE_BYTES - len(body) + 1) if decoder else chunk)
-                    if decoder and decoder.unused_data:
-                        raise ResponseEncodingError(response.status_code)
-                if decoder and not decoder.eof:
-                    raise ResponseEncodingError(response.status_code)
-            except zlib.error:
-                raise ResponseEncodingError(response.status_code) from None
-        delay = retry_delay(response.headers.get('Retry-After', ''))
-        # Copy only a normalized ASCII delay. No original header can interfere
-        # with reconstruction or accounting, and decoded bytes stay decoded.
-        headers = {'Retry-After': str(delay)} if delay is not None else {}
-        return httpx.Response(response.status_code, headers=headers,
-                              content=bytes(body), request=response.request)

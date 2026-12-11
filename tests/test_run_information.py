@@ -14,7 +14,7 @@ from job_radar.platform.telegram import digest_messages
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
 from test_failure_isolation import prepare, perform, malformed
-from test_openrouter import reply
+from anthropic_fakes import client as fake_client, reply
 
 
 def test_budget_stop_overrides_earlier_assessment_failure_everywhere(platform, payload):
@@ -26,7 +26,7 @@ def test_budget_stop_overrides_earlier_assessment_failure_everywhere(platform, p
             settings.run_budget = 0
             store.save_settings(owner, settings)
             return malformed(request, 'schema')
-        with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        with fake_client(provider) as client:
             _, run, progress, _ = perform(store, Vault(key), owner, client)
         assert progress['failure_code'] == 'budget_reached'
         assert not run_alerts.should_email(progress['failure_code'])
@@ -47,7 +47,7 @@ def test_budget_stop_overrides_earlier_assessment_failure_everywhere(platform, p
 
 def test_historical_run_uses_current_retry_state_without_rewriting_snapshot(platform, payload):
     db, key, owner, other = platform
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda r: malformed(r, 'schema'))) as client:
+    with Store(db) as store, fake_client(lambda r: malformed(r, 'schema')) as client:
         prepare(store, Vault(key), owner, payload, count=1)
         _, first, _, _ = perform(store, Vault(key), owner, client)
         with store.transaction():
@@ -76,7 +76,7 @@ def test_issue_summary_links_to_failed_posting_beyond_first_page(platform, paylo
     def provider(request):
         calls.append(request)
         return malformed(request, 'refusal') if len(calls) == 1 else reply(request)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(provider)) as client:
+    with Store(db) as store, fake_client(provider) as client:
         prepare(store, Vault(key), owner, payload, count=25)
         _, run, _, results = perform(store, Vault(key), owner, client)
         failed = next(j for j in results if j.get('error'))
@@ -101,7 +101,7 @@ def test_skipped_recovery_has_durable_user_facing_reason(platform, payload, monk
                       'share': ('RECOVERY_BUDGET_SHARE', .00001)}[limit]
     monkeypatch.setattr(attempts, setting, value)
     db, key, owner, _ = platform
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda r: malformed(r, 'schema'))) as client:
+    with Store(db) as store, fake_client(lambda r: malformed(r, 'schema')) as client:
         prepare(store, Vault(key), owner, payload, count=1)
         _, run, progress, results = perform(store, Vault(key), owner, client)
         assert progress['recovery_attempts'] == 0 and results[0]['queue']['recovery_status'] == expected

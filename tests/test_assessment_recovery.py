@@ -2,31 +2,33 @@
 import json
 import time
 
-import httpx
+from types import SimpleNamespace
+
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
 from job_radar.platform import attempts
 from job_radar.platform.evaluation import Evaluator, JobAssessmentError, context, evaluation_key
 from job_radar.platform.inbox import inbox
-from job_radar.platform.provider_protocol import Diagnostic, metadata, object_json, ObjectJSONError
+from job_radar.platform.anthropic_api import metadata
+from job_radar.platform.provider_protocol import Diagnostic, object_json, ObjectJSONError
 from job_radar.platform.security import Vault
 from job_radar.platform.store import Store
 from job_radar.platform.workspace import Baselines
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
-from test_failure_isolation import prepare, perform, malformed
-from test_openrouter import reply
+from test_failure_isolation import prepare, perform, malformed, with_usage
+from anthropic_fakes import TEXT_MODEL, client as fake_client, content, is_screening, prompt, replace_content, reply
 
 
 def keyed_reply(request):
-    envelope = reply(request).json()
-    if request.url.path.endswith('completions'):
-        body = json.loads(envelope['choices'][0]['message']['content'])
-        body['findings'] = {f.pop('criterion_id'): f for f in body['findings']}
-        envelope['choices'][0]['message']['content'] = json.dumps(body)
-        envelope.update(model='openai/gpt-6-luna', provider='OpenAI', id='gen-123-test')
-    return httpx.Response(200,json=envelope)
+    response = reply(request)
+    if is_screening(request):
+        return response
+    body = content(response)
+    body['findings'] = {f.pop('criterion_id'): f for f in body['findings']}
+    return replace_content(response, body, id='msg_recovery01')
 
 
 @pytest.mark.parametrize('failure', ['trailing', 'length', 'schema', 'empty'])
@@ -36,25 +38,23 @@ def test_text_recovery_runs_after_unaffected_jobs_and_reuses_jev(platform,payloa
     def provider(request):
         assert not store.db.in_transaction
         data = json.loads(request.content)
-        if request.url.path.endswith('systemone'):
-            calls.append(('jev',json.loads(data['state']['passages']['p0'])['title']))
+        title = json.loads(prompt(request)['state']['passages']['p0'])['title']
+        if is_screening(request):
+            calls.append(('jev',title))
             return keyed_reply(request)
-        prompt = json.loads(data['messages'][-1]['content'])
-        title = json.loads(prompt['state']['passages']['p0'])['title']
         calls.append(('text',title))
-        assert data['messages'][0]['role'] == 'system'
-        schema = data['response_format']['json_schema']['schema']
+        assert data['system'] and [m['role'] for m in data['messages']] == ['user']
+        schema = data['output_config']['format']['schema']
         assert schema['properties']['findings']['type'] == 'object'
         assert not {'provider','model','stage'} & schema['properties'].keys()
         if len(calls) == 2:
-            envelope = keyed_reply(request).json()
-            if failure == 'trailing':envelope['choices'][0]['message']['content'] += '\n{"private":"CV must never be stored"}'
-            if failure == 'length':envelope['choices'][0]['finish_reason'] = 'length'
-            if failure == 'schema':envelope['choices'][0]['message']['content'] = '{"findings":{}}'
-            if failure == 'empty':envelope['choices'][0]['message']['content'] = ''
-            return httpx.Response(200,json=envelope)
+            response = keyed_reply(request)
+            if failure == 'trailing':return replace_content(response, json.dumps(content(response))+'\n{"private":"CV must never be stored"}')
+            if failure == 'length':return replace_content(response, content(response), stop_reason='max_tokens')
+            if failure == 'schema':return replace_content(response, '{"findings":{}}')
+            return replace_content(response, '')
         return keyed_reply(request)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(provider)) as client:
+    with Store(db) as store,fake_client(provider) as client:
         vault = Vault(key)
         prepare(store,vault,owner,payload,count=3,screening='jev')
         status,run,progress,results = perform(store,vault,owner,client)
@@ -72,8 +72,8 @@ def test_text_recovery_runs_after_unaffected_jobs_and_reuses_jev(platform,payloa
         for row in [failed,recovered]:
             d = row['diagnostic']
             assert d['job_id'] == next(r['id'] for r in results if r['title']==calls[-1][1]) and len(d['schema_hash']) == len(d['prompt_hash']) == 64
-            assert d['max_output_tokens'] == 6000 and d['response_format'] == 'json_schema'
-            assert d['actual_provider'] == 'OpenAI' and d['actual_model'] == 'openai/gpt-6-luna'
+            assert d['max_output_tokens'] == 8000 and d['response_format'] == 'json_schema'
+            assert d['actual_model'] == TEXT_MODEL and d['response_id'] == 'msg_recovery01'
             assert d['application_version'] and d['evaluator_version']
         assert store.spending(owner) == pytest.approx(3*.000042 + 4*.0002)
         assert 'CV must never be stored' not in json.dumps(diagnostics)
@@ -91,7 +91,7 @@ def test_run_recovery_allowance_is_enforced_before_another_call(platform,payload
     def provider(request):
         calls.append(request)
         return malformed(request,'schema')
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(provider)) as client:
+    with Store(db) as store,fake_client(provider) as client:
         prepare(store,Vault(key),owner,payload,count=1)
         status,run,progress,results = perform(store,Vault(key),owner,client)
         assert status == 'partial' and len(calls) == 1 and progress['recovery_attempts'] == 0
@@ -108,9 +108,7 @@ def test_live_guards_block_recovery_after_other_jobs(platform,payload,change):
         calls.append(request)
         if len(calls)==1:
             if change == 'uncertain':
-                envelope = malformed(request,'schema').json()
-                envelope['usage'] = {}
-                return httpx.Response(200,json=envelope)
+                return with_usage(malformed(request,'schema'), {})
             return malformed(request,'schema')
         if len(calls)==2:
             with store.transaction():
@@ -122,7 +120,7 @@ def test_live_guards_block_recovery_after_other_jobs(platform,payload,change):
                     else:live.monthly_budget=0
                     store.save_settings(owner,live)
         return keyed_reply(request)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(provider)) as client:
+    with Store(db) as store,fake_client(provider) as client:
         settings=prepare(store,Vault(key),owner,payload,count=2)
         # Queue order is deterministic; use its first job for the concurrent decision.
         from job_radar.platform.queue import plan_queue
@@ -139,7 +137,7 @@ def test_live_guards_block_recovery_after_other_jobs(platform,payload,change):
 
 def test_recovery_reservation_is_durable_and_cannot_be_replayed_or_cross_tenant(platform,payload):
     db,key,owner,other=platform
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(lambda r:malformed(r,'schema'))) as client:
+    with Store(db) as store,fake_client(lambda r:malformed(r,'schema')) as client:
         settings=prepare(store,Vault(key),owner,payload,count=1)
         run_id=store.enqueue(owner,'evaluate');store.claim()
         job=dict(store.db.execute('SELECT * FROM jobs WHERE id=1').fetchone())
@@ -150,12 +148,12 @@ def test_recovery_reservation_is_durable_and_cannot_be_replayed_or_cross_tenant(
         parent=evaluator.last_ledger
     # Another connection (or worker restart) must see the same durable barriers.
     with Store(db) as first,Store(db) as second:
-        assert first.reserve(other,run_id,'openrouter:openai/gpt-6-luna',.001,settings,attempt=(1,'text',semantic),recovery_of=parent) is None
+        assert first.reserve(other,run_id,'anthropic:claude-sonnet-5-5',.001,settings,attempt=(1,'text',semantic),recovery_of=parent) is None
         for bad in [(2,'text',semantic),(1,'jev',semantic),(1,'text','wrong-key')]:
-            with pytest.raises(attempts.RetryBlocked):first.reserve(owner,run_id,'openrouter:openai/gpt-6-luna',.001,settings,attempt=bad,recovery_of=parent)
-        child=first.reserve(owner,run_id,'openrouter:openai/gpt-6-luna',.001,settings,attempt=(1,'text',semantic),recovery_of=parent)
+            with pytest.raises(attempts.RetryBlocked):first.reserve(owner,run_id,'anthropic:claude-sonnet-5-5',.001,settings,attempt=bad,recovery_of=parent)
+        child=first.reserve(owner,run_id,'anthropic:claude-sonnet-5-5',.001,settings,attempt=(1,'text',semantic),recovery_of=parent)
         assert child and json.loads(first.db.execute('SELECT diagnostics_json FROM usage_ledger WHERE id=?',(child,)).fetchone()[0])['recovery_of']==parent
-        with pytest.raises(attempts.RetryBlocked):second.reserve(owner,run_id,'openrouter:openai/gpt-6-luna',.001,settings,attempt=(1,'text',semantic),recovery_of=parent)
+        with pytest.raises(attempts.RetryBlocked):second.reserve(owner,run_id,'anthropic:claude-sonnet-5-5',.001,settings,attempt=(1,'text',semantic),recovery_of=parent)
         assert first.db.execute('SELECT count(*) FROM usage_ledger').fetchone()[0]==2
 
 
@@ -165,8 +163,8 @@ def test_uncertain_recovery_keeps_its_hold_and_blocks_future_automatic_calls(pla
     def provider(request):
         calls.append(request)
         if len(calls)==1:return malformed(request,'schema')
-        raise httpx.ReadTimeout('private transport error',request=request)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        raise httpx2.ReadTimeout('private transport error',request=request)
+    with Store(db) as store,fake_client(provider) as client:
         prepare(store,Vault(key),owner,payload,count=1)
         status,run,progress,_=perform(store,Vault(key),owner,client)
         assert status=='partial' and len(calls)==2 and progress['recovery_attempts']==1
@@ -192,7 +190,7 @@ def test_live_manual_requirement_correction_can_skip_the_recovery_call(platform,
                     VALUES (?,?,'new',?,'now') ON CONFLICT(user_id,job_id) DO UPDATE SET overrides_json=excluded.overrides_json""",
                     (owner,failed_id,json.dumps({'engineering_role':'unmet'})))
         return keyed_reply(request)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(provider)) as client:
+    with Store(db) as store,fake_client(provider) as client:
         settings=prepare(store,Vault(key),owner,payload,count=2,screening='jev')
         from job_radar.platform.queue import plan_queue
         failed_id=plan_queue(store,owner,settings).selected[0].job['id']
@@ -208,15 +206,14 @@ def test_run_wide_count_cap_spans_multiple_postings(platform,payload):
     sequence=[]
     seen=set()
     def provider(request):
-        prompt=json.loads(json.loads(request.content)['messages'][-1]['content'])
-        title=json.loads(prompt['state']['passages']['p0'])['title']
+        title=json.loads(prompt(request)['state']['passages']['p0'])['title']
         sequence.append(title)
         if title not in seen:
             seen.add(title)
             # Alternate bad/good originals so the route circuit remains closed.
             if len(seen)%2:return malformed(request,'schema')
         return keyed_reply(request)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(provider)) as client:
+    with Store(db) as store,fake_client(provider) as client:
         settings=prepare(store,Vault(key),owner,payload,count=8)
         # Isolate the count cap from the separate cost and share caps.
         from unittest.mock import patch
@@ -231,7 +228,7 @@ def test_persistent_failures_exhaust_three_attempts_and_refresh_backlog_on_cache
     db,key,owner,other=platform
     calls=[]
     def provider(request):calls.append(request);return malformed(request,'schema')
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(provider)) as client:
+    with Store(db) as store,fake_client(provider) as client:
         prepare(store,Vault(key),owner,payload,count=1)
         status,run,progress,results=perform(store,Vault(key),owner,client)
         assert len(calls)==2 and progress['failed']==1 and progress['recovery_attempts']==1
@@ -252,7 +249,7 @@ def test_persistent_failures_exhaust_three_attempts_and_refresh_backlog_on_cache
         assert 'Assessment backlog' not in page.text
         detail=web.get('/runs/'+run['id'])
         assert 'Completed with assessment issues' in detail.text
-        assert 'Recovery of ledger' in detail.text and 'Output limit: 6000' in detail.text
+        assert 'Recovery of ledger' in detail.text and 'Output limit: 8000' in detail.text
         assert web.get('/runs/'+run['id']+'/export').json()['provider_diagnostics'][1]['diagnostic']['recovery_of']
 
 
@@ -262,5 +259,5 @@ def test_trailing_diagnostics_keep_counts_without_accepting_or_exposing_content(
     assert error.value.reason=='trailing_data'
     assert error.value.counts=={'parse_offset':2+len(suffix)-len(suffix.lstrip()),'trailing_chars':len(suffix.lstrip()),'trailing_kind':kind}
     assert 'private' not in str(error.value)
-    assert metadata({'model':'private CV','provider':'private CV','choices':[{'native_finish_reason':'private CV'}]})['actual_provider']=='other'
+    assert metadata(SimpleNamespace(model='private CV',id='private CV',stop_reason='private CV',content=None))=={'finish':'unknown','actual_model':'other'}
     with pytest.raises(ValueError):Diagnostic(scope='text',code='schema',actual_model='private CV')

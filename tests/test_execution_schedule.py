@@ -72,10 +72,10 @@ def test_first_run_waits_for_the_same_saved_setup_as_overview_and_starts_once(pl
             if block=='search':store.db.execute('UPDATE workspace_state SET search_initialized=0 WHERE user_id=?',(alice,))
             if block=='email':store.db.execute('UPDATE users SET email_verified_at=NULL WHERE id=?',(alice,))
         if block in {'key_check','budget'}:
-            store.save_secret(alice,'openrouter','synthetic-key',Vault(key))
+            store.save_secret(alice,'anthropic','synthetic-key',Vault(key))
         if block=='key_check':
             with store.transaction():
-                store.db.execute("INSERT INTO connection_checks VALUES (?,'openrouter',?,'invalid','now')",(alice,store.secret_status(alice)['openrouter']))
+                store.db.execute("INSERT INTO connection_checks VALUES (?,'anthropic',?,'invalid','now')",(alice,store.secret_status(alice)['anthropic']))
         scheduling.save(store,alice,True,4,CLOCK,unit='hours',start_when_ready=True)
         assert scheduling.get(store,alice)['first_run_pending']
         assert scheduling.get(store,alice)['next_run_at'] is None

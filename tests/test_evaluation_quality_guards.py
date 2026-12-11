@@ -17,24 +17,26 @@ from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
 from test_failure_isolation import prepare, perform
-from test_openrouter import reply
+from anthropic_fakes import client as fake_client, content, envelope, is_screening, kind, replace_content, reply
 
 
 def test_preliminary_false_rejection_is_verified_and_manual_failure_can_skip(platform,payload):
     db,key,owner,_ = platform
     calls = []
     def respond(request):
-        calls.append(request.url.path)
-        data = reply(request).json()
-        if request.url.path.endswith('systemone'):
-            data['answers']['location'] = {'choice':'unmet','confidence':.99}
-            data['answers']['location__evidence'] = {'choice':'p1','confidence':.99}
-        return httpx.Response(200,json=data)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        calls.append(kind(request))
+        response = reply(request)
+        if not is_screening(request):
+            return response
+        data = content(response)
+        data['answers']['location'] = {'choice':'unmet','confidence':.99}
+        data['answers']['location__evidence'] = {'choice':'p1','confidence':.99}
+        return replace_content(response, data)
+    with Store(db) as store, fake_client(respond) as client:
         settings = prepare(store,Vault(key),owner,payload,count=1,screening='jev')
         _,_,_,results = perform(store,Vault(key),owner,client)
-        assert calls == ['/api/v1/systemone','/api/v1/chat/completions']
-        assert results[0]['assessment']['provider']=='jev+openrouter'
+        assert calls == ['screening','text']
+        assert results[0]['assessment']['provider']=='jev+anthropic'
         assert results[0]['ranking']['status']!='excluded'
         preliminary = Assessment(provider='jev',stage='screened',findings=[Finding(criterion_id='location',value='unmet',confidence=.99,evidence=['p1'])]).model_dump()
         assert brief_required(preliminary,settings) and score(preliminary,settings)['status']=='review'
@@ -52,14 +54,15 @@ def test_salary_is_not_requested_from_either_model_and_is_still_persisted(platfo
     seen=[]
     def respond(request):
         data=json.loads(request.content);seen.append(data)
-        state=data.get('state') or json.loads(data['messages'][-1]['content'])['state']
+        message=json.loads(data['messages'][-1]['content'])
+        state=message['state']
         assert state['computed_findings'][0]['criterion_id']=='compensation_fit'
-        if 'questions' in data:
-            assert 'compensation_fit' not in data['questions'] and 'compensation_fit__evidence' not in data['questions']
+        if 'questions' in message:
+            assert 'compensation_fit' not in message['questions'] and 'compensation_fit__evidence' not in message['questions']
         else:
-            assert 'compensation_fit' not in data['response_format']['json_schema']['schema']['properties']['findings']['properties']
+            assert 'compensation_fit' not in data['output_config']['format']['schema']['properties']['findings']['properties']
         return reply(request)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with Store(db) as store,fake_client(respond) as client:
         prepare(store,Vault(key),owner,payload,count=1,screening='jev')
         _,_,_,results=perform(store,Vault(key),owner,client)
         assert len(seen)==2
@@ -81,12 +84,11 @@ def test_optional_failure_retains_core_and_exposes_fixed_notice_without_paid_rec
     calls=[]
     def respond(request):
         calls.append(request)
-        data=reply(request).json()
-        body=json.loads(data['choices'][0]['message']['content'])
+        response=reply(request)
+        body=content(response)
         body[field]=value
-        data['choices'][0]['message']['content']=json.dumps(body)
-        return httpx.Response(200,json=data)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        return replace_content(response,body)
+    with Store(db) as store,fake_client(respond) as client:
         settings = prepare(store,Vault(key),owner,payload,count=1)
         if field == 'product_caution':
             store.save_settings(owner,settings.model_copy(update={'product_anti_interests':'Gambling'}))
@@ -107,9 +109,9 @@ def test_optional_failure_retains_core_and_exposes_fixed_notice_without_paid_rec
 
 def test_invalid_core_findings_still_fail_closed(row):
     settings=Settings()
-    with httpx.Client(transport=httpx.MockTransport(lambda _:pytest.fail('No network'))) as client:
+    with fake_client(lambda _:pytest.fail('No network')) as client:
         evaluator=Evaluator(None,None,'owner','run',settings,client=client)
-        evaluator.request=lambda *_:{'choices':[{'finish_reason':'stop','message':{'content':'{"findings":{}}'}}]}
+        evaluator.request=lambda *_:envelope('{"findings":{}}')
         with pytest.raises(JobAssessmentError):evaluator.text(context(row,settings))
 
 
@@ -123,7 +125,7 @@ def test_pipeline_discovery_deadline_reserves_evaluation_time(platform,payload,m
     monkeypatch.setattr(discovery,'collect',collect)
     calls=[]
     def respond(request):calls.append(request);return reply(request)
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with Store(db) as store,fake_client(respond) as client:
         prepare(store,Vault(key),owner,payload,count=1)
         identity=store.enqueue(owner,'pipeline')
         with patch('job_radar.platform.run_execution.time.monotonic',lambda:clock[0]):

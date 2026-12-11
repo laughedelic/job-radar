@@ -23,18 +23,20 @@ from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import platform,sign_in,fake_text
 from test_workspace_completion import search_form
+from anthropic_fakes import client as fake_client, message
+import httpx2
 
 
 def prepare(store,key,user):
     settings=store.settings(user).model_copy(update={'screening':'llm','summaries':True})
     store.save_settings(user,settings)
-    store.save_secret(user,'openrouter','synthetic-only',Vault(key))
+    store.save_secret(user,'anthropic','synthetic-only',Vault(key))
     return settings
 
 
 def evaluate(store,key,user,handler,*,confirm=False):
     ident=store.enqueue(user,'evaluate',1 if confirm else None,retry_ai=confirm)
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+    with fake_client(handler) as client:
         status=execute_run(store,Vault(key),store.claim(),client=client)
     return ident,status
 
@@ -44,7 +46,7 @@ def test_uncertain_failure_survives_restart_bulk_single_and_owner_boundary(platf
     calls=[]
     def timeout(request):
         calls.append(1)
-        raise httpx.ReadTimeout('synthetic')
+        raise httpx2.ReadTimeout('synthetic')
     with Store(db) as store:
         settings=prepare(store,key,alice)
         evaluate(store,key,alice,timeout)
@@ -69,8 +71,7 @@ def test_known_charge_cooldown_attempt_cap_and_new_semantics(platform):
     calls=[]
     def malformed(request):
         calls.append(1)
-        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':'{"findings":"invalid"}'}}],
-            'usage':{'cost':.001,'prompt_tokens':1,'completion_tokens':1}})
+        return message('{"findings":"invalid"}',input_tokens=1,output_tokens=1)
     with Store(db) as store:
         settings=prepare(store,key,alice)
         for i in range(2):
@@ -97,7 +98,7 @@ def test_run_deadline_interrupts_slow_trickle_and_retains_reservation(platform,m
     # HTTP still uses the real SIGALRM timer to interrupt the response stream.
     monkeypatch.setattr(time,'monotonic',lambda:100.0)
     closed=[]
-    class Trickle(httpx.SyncByteStream):
+    class Trickle(httpx2.SyncByteStream):
         def __iter__(self):
             while True:
                 time.sleep(.01)
@@ -106,7 +107,7 @@ def test_run_deadline_interrupts_slow_trickle_and_retains_reservation(platform,m
     with Store(db) as store:
         prepare(store,key,alice)
         started=wall_clock()
-        _,status=evaluate(store,key,alice,lambda _:httpx.Response(200,stream=Trickle()))
+        _,status=evaluate(store,key,alice,lambda _:httpx2.Response(200,headers={'Content-Type':'application/json'},stream=Trickle()))
         assert status=='partial' and wall_clock()-started<1
         assert closed and store.spending(alice)>0
         assert store.db.execute('SELECT status FROM usage_ledger').fetchone()[0]=='uncertain'
@@ -276,9 +277,9 @@ def test_reservation_attempt_atomic_single_use_and_budget_preserved(platform):
         run=store.enqueue(alice,'evaluate',1,retry_ai=True)
         job=dict(store.db.execute('SELECT * FROM jobs WHERE id=1').fetchone())
         attempt=(1,'text',evaluation_key(job,settings))
-        first=store.reserve(alice,run,'openrouter:synthetic',.001,settings,attempt=attempt)
+        first=store.reserve(alice,run,'anthropic:claude-sonnet-5-5',.001,settings,attempt=attempt)
         assert first
-        with pytest.raises(attempts.RetryBlocked):store.reserve(alice,run,'openrouter:synthetic',.001,settings,attempt=attempt)
+        with pytest.raises(attempts.RetryBlocked):store.reserve(alice,run,'anthropic:claude-sonnet-5-5',.001,settings,attempt=attempt)
         assert store.db.execute('SELECT count(*) FROM usage_ledger').fetchone()[0]==1
         assert store.db.execute('SELECT count(*) FROM ai_attempts').fetchone()[0]==1
 

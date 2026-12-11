@@ -37,7 +37,7 @@ def test_export_menu_and_downloads_keep_navigation_and_owner_scope(platform):
         notes.save(store, alice, orphan, 'Standalone note')
         own_runs = seed_history(store, alice, 65)
         other_runs = seed_history(store, bob, 2)
-        store.save_secret(alice, 'openrouter', 'synthetic-key-not-for-export', Vault(key))
+        store.save_secret(alice, 'anthropic', 'synthetic-key-not-for-export', Vault(key))
         with store.db:
             store.db.execute("UPDATE app_runs SET settings_json=?,progress_json=?,error='Safe run failure' WHERE id=?", (
                 json.dumps({'cv_context': {'text_ciphertext': 'private-snapshot-sentinel'}}),

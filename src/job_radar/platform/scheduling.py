@@ -23,7 +23,7 @@ REASONS = {
     'account': 'Account access is inactive.',
     'setup': 'Finish your profile to resume scheduled runs.',
     'search': 'Choose a search in Search setup to resume scheduled runs.',
-    'credential': 'Check your OpenRouter key to start automatic runs.',
+    'credential': 'Check your Anthropic API key to start automatic runs.',
     'settings': 'Check your AI settings to resume scheduled runs.',
     'budget': 'Set an available AI budget to start automatic runs.',
     'notifications': 'Finish setting up your enabled notifications.',
@@ -137,13 +137,13 @@ def tick(store,clock=None,*,jitter=None):
             from .profile import needs_cv
             if settings and needs_cv(settings): reason='setup'
             if settings and not reason and not store.search_initialized(uid): reason='search'
-            if settings and not reason and (settings.screening!='rules' or settings.summaries) and not store.db.execute("SELECT 1 FROM user_secrets WHERE user_id=? AND kind='openrouter'",(uid,)).fetchone():
+            if settings and not reason and (settings.screening!='rules' or settings.summaries) and not store.db.execute("SELECT 1 FROM user_secrets WHERE user_id=? AND kind='anthropic'",(uid,)).fetchone():
                 reason='credential'
         if not reason and row['first_run_pending']:
             from .readiness import configuration
             complete = configuration(store, uid, settings, row)['complete']
             reasons = {'cv': 'setup', 'target-role': 'setup', 'search-plan': 'search',
-                       'openrouter': 'credential', 'budget': 'budget', 'notifications': 'notifications',
+                       'anthropic': 'credential', 'budget': 'budget', 'notifications': 'notifications',
                        'telegram-commands': 'telegram-commands', 'schedule': 'choice'}
             reason = next((reasons[key] for key, ready in complete.items() if not ready), None)
         if not reason and store.db.execute("SELECT 1 FROM app_runs WHERE user_id=? AND status IN ('queued','running','cancel_requested')",(uid,)).fetchone():reason='active_run'

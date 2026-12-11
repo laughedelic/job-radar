@@ -2,6 +2,7 @@
 import json
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,7 +13,7 @@ from job_radar.platform.run_execution import execute_run
 from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
-from test_openrouter import reply
+from anthropic_fakes import client as fake_client, content, error, is_screening, kind, message, reply, replace_content
 
 
 def prepare(store, vault, user, payload, count=3, screening="llm"):
@@ -23,7 +24,7 @@ def prepare(store, vault, user, payload, count=3, screening="llm"):
     store.db.commit()
     settings = store.settings(user).model_copy(update={"screening": screening, "max_jobs": count})
     store.save_settings(user, settings)
-    store.save_secret(user, "openrouter", "fake-openrouter-only", vault)
+    store.save_secret(user, "anthropic", "fake-anthropic-only-key", vault)
     return settings
 
 
@@ -35,22 +36,28 @@ def perform(store, vault, user, client, telegram_client=None):
 
 
 def malformed(request, failure):
-    data = reply(request).json()
+    response = reply(request)
     if failure == "jev":
-        data["answers"] = {}
-    elif failure == "json":
-        data["choices"][0]["message"]["content"] = "<script>fake-openrouter-only</script>"
-    elif failure == "schema":
-        data["choices"][0]["message"]["content"] = '{"findings":true}'
-    elif failure == "duplicate":
-        content = json.loads(data["choices"][0]["message"]["content"])
-        content["findings"].append(content["findings"][0])
-        data["choices"][0]["message"]["content"] = json.dumps(content)
-    elif failure == "length":
-        data["choices"][0]["finish_reason"] = "length"
-    elif failure == "refusal":
-        data["choices"][0]["message"]["refusal"] = "Untrusted refusal content"
-    return httpx.Response(200, json=data)
+        return replace_content(response, {"answers": {}})
+    if failure == "json":
+        return replace_content(response, "<script>fake-anthropic-only-key</script>")
+    if failure == "schema":
+        return replace_content(response, '{"findings":true}')
+    if failure == "duplicate":
+        answer = content(response)
+        answer["findings"].append(answer["findings"][0])
+        return replace_content(response, answer)
+    if failure == "length":
+        return replace_content(response, content(response), stop_reason="max_tokens")
+    if failure == "refusal":
+        return replace_content(response, "", stop_reason="refusal")
+    raise AssertionError(failure)
+
+
+def with_usage(response, usage):
+    body = json.loads(response.content)
+    body["usage"] = usage
+    return httpx2.Response(200, json=body)
 
 
 @pytest.mark.parametrize("failure", ["json", "schema", "duplicate", "length", "refusal", "jev"])
@@ -60,14 +67,14 @@ def test_bad_job_does_not_block_next_jobs_and_preserves_charge_and_private_error
     failed_job = [None]
     def transport(request):
         body = json.loads(request.content)
-        state = body.get("state") or json.loads(body["messages"][-1]["content"])["state"]
+        state = json.loads(body["messages"][-1]["content"])["state"]
         title = json.loads(state["passages"]["p0"])["title"]
         calls.append((title, request.url.path))
         if len(calls) == 1 or title == failed_job[0]:
             failed_job[0] = title
             return malformed(request, failure)
         return reply(request)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+    with Store(db) as store, fake_client(transport) as client:
         prepare(store, vault, alice, payload, screening="jev" if failure == "jev" else "llm")
         status, run, progress, results = perform(store, vault, alice, client)
         assert status == "partial" and progress["evaluated"] == 2 and progress["failed"] == 1 and progress["pending"] == 1
@@ -75,7 +82,7 @@ def test_bad_job_does_not_block_next_jobs_and_preserves_charge_and_private_error
         assert failed["pending"] and failed["error"]
         assert sum(title == failed_job[0] for title, _ in calls) == (1 if failure in {"refusal", "jev"} else 2)
         assert all(not j["pending"] for j in results if j is not failed)
-        assert "fake-openrouter-only" not in json.dumps(results) + run["error"]
+        assert "fake-anthropic-only-key" not in json.dumps(results) + run["error"]
         assert store.db.execute("SELECT charged_usd FROM usage_ledger ORDER BY id LIMIT 1").fetchone()[0] > 0
         assert store.run_results(bob, run["id"]) == []
         failed_id, run_id = failed["id"], run["id"]
@@ -85,38 +92,36 @@ def test_bad_job_does_not_block_next_jobs_and_preserves_charge_and_private_error
         sign_in(client)
         page = client.get(f"/runs/{run_id}")
         assert page.status_code == 200 and "Assessment incomplete in this run:" in page.text
-        assert "fake-openrouter-only" not in page.text
+        assert "fake-anthropic-only-key" not in page.text
 
 
-@pytest.mark.parametrize("failure", [401, 402, 403, 404, 422, 429, 500, 502, 503, "timeout", "envelope", "paid_envelope", "choice_error", "finish_error"])
+@pytest.mark.parametrize("failure", [401, 402, 403, 404, 422, 429, 500, 502, 503, 529, "timeout", "envelope", "paid_envelope"])
 def test_account_route_or_service_failure_stops_before_next_job(platform, payload, failure):
     db, key, alice, _ = platform
     vault, calls = Vault(key), []
     def transport(request):
         calls.append(request)
         if failure == "timeout":
-            raise httpx.ReadTimeout("fake-openrouter-only", request=request)
-        if failure in {"choice_error", "finish_error"}:
-            body = {"choices": [{"finish_reason": "error", "message": {"content": "fake-openrouter-only"}}]}
-            if failure == "choice_error":
-                body["choices"][0]["error"] = {"code": 402, "message": "fake-openrouter-only"}
-            return httpx.Response(200, json=body)
+            raise httpx2.ReadTimeout("fake-anthropic-only-key", request=request)
         if failure in {"envelope", "paid_envelope"}:
-            body = {"error": {"code": 402, "message": "fake-openrouter-only"}}
+            body = {"type": "message", "content": "fake-anthropic-only-key"}
             if failure == "paid_envelope":
-                body["usage"] = {"prompt_tokens": 100, "completion_tokens": 1, "cost": .0001}
-            return httpx.Response(200, json=body)
-        return httpx.Response(failure, text="fake-openrouter-only")
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+                body["usage"] = {"input_tokens": 50, "output_tokens": 10}
+            return httpx2.Response(200, json=body)
+        return httpx2.Response(failure, text="fake-anthropic-only-key")
+    with Store(db) as store, fake_client(transport) as client:
         prepare(store, vault, alice, payload)
         status, run, progress, results = perform(store, vault, alice, client)
         assert status == "partial" and len(calls) == 1
         assert progress["failed"] == 1 and progress["pending"] == 3 and progress["evaluated"] == 0
         assert all(j["pending"] for j in results)
-        assert "fake-openrouter-only" not in json.dumps(results) + run["error"]
+        assert "fake-anthropic-only-key" not in json.dumps(results) + run["error"]
         ledger = store.db.execute("SELECT * FROM usage_ledger").fetchone()
         if failure == "paid_envelope":
-            assert ledger["charged_usd"] == .0001 and ledger["status"] == "complete"
+            assert ledger["charged_usd"] == pytest.approx(.0002) and ledger["status"] == "complete"
+        elif failure in {401, 402, 403, 404, 422, 429, 529}:
+            # Rejected before generation: Anthropic does not bill these.
+            assert ledger["charged_usd"] == 0 and ledger["status"] == "rejected"
         else:
             assert ledger["charged_usd"] is None and ledger["reserved_usd"] > 0
 
@@ -127,7 +132,7 @@ def test_three_consecutive_invalid_results_stop_spending_on_a_broken_route(platf
     def transport(request):
         calls.append(request)
         return malformed(request, "schema")
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload, count=5)
         status, run, progress, results = perform(store, vault, alice, client)
@@ -144,16 +149,16 @@ def test_single_job_http_400_is_isolated_while_three_consecutive_400s_stop_batch
     def one_bad(request):
         calls.append(request)
         if len(calls) == 1:
-            return httpx.Response(400, json={"error": {"message": "fake-openrouter-only"}})
+            return error(400, "invalid_request_error")
         return reply(request)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(one_bad)) as client:
+    with Store(db) as store, fake_client(one_bad) as client:
         prepare(store, vault, alice, payload, count=3)
         status, run, progress, results = perform(store, vault, alice, client)
         assert status == "partial" and len(calls) == 3
         assert progress["failed"] == 1 and progress["evaluated"] == 2
-        assert "fake-openrouter-only" not in run["error"]
+        assert "private-provider-error-text" not in run["error"]
     calls.clear()
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda req: calls.append(req) or httpx.Response(400, text="bad"))) as client:
+    with Store(db) as store, fake_client(lambda req: calls.append(req) or httpx2.Response(400, text="bad")) as client:
         for i in range(4, 8):
             item = payload | {"public_slug": f"bad-400-{i}", "title": f"Bad 400 {i}"}
             job_id, _ = store.upsert(normalize(WireJob.model_validate(item), item), "S01")
@@ -170,7 +175,7 @@ def test_a_success_resets_the_consecutive_failure_guard(platform, payload):
     def transport(request):
         calls.append(request)
         return reply(request) if len(calls) == 3 else malformed(request, "schema")
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload, count=5)
         status, run, progress, results = perform(store, vault, alice, client)
@@ -184,11 +189,11 @@ def test_luna_failure_keeps_jev_and_a_later_explicit_run_reuses_it(platform, pay
     db, key, alice, _ = platform
     calls = []
     def transport(request):
-        calls.append(request.url.path)
+        calls.append(kind(request))
         if len(calls) in {2,5}:
             return malformed(request, "schema")
         return reply(request)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload, count=2, screening="jev")
         status, run, progress, results = perform(store, vault, alice, client)
@@ -200,7 +205,7 @@ def test_luna_failure_keeps_jev_and_a_later_explicit_run_reuses_it(platform, pay
         assert len(calls)==5  # An ordinary single-job run cannot bypass the retry guard.
         store.enqueue(alice, "evaluate", pending["id"],retry_ai=True)
         assert execute_run(store, vault, store.claim(), client=client) == "complete"
-        assert len(calls) == 6 and calls[-1] == "/api/v1/chat/completions"
+        assert len(calls) == 6 and calls[-1] == "text"
 
 
 def test_budget_still_stops_new_calls_after_an_individual_failure(platform, payload):
@@ -216,7 +221,7 @@ def test_budget_still_stops_new_calls_after_an_individual_failure(platform, payl
             settings.run_budget = 0
             store.save_settings(alice, settings)
             return malformed(request, "schema")
-        with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        with fake_client(transport) as client:
             status, run, progress, _ = perform(store, vault, alice, client)
         assert status == "partial" and len(calls) == 1 and progress["failed"] == 1
         assert "budget reached" in run["error"]
@@ -225,11 +230,11 @@ def test_budget_still_stops_new_calls_after_an_individual_failure(platform, payl
 def test_optional_null_error_fields_do_not_reject_successful_responses(platform, payload):
     db, key, alice, _ = platform
     def transport(request):
-        data = reply(request).json()
-        data["error"] = None
-        data["choices"][0]["error"] = None
-        return httpx.Response(200, json=data)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        data = json.loads(reply(request).content)
+        data.update(container=None, context_management=None, stop_details=None)
+        data["content"][0]["citations"] = None
+        return httpx2.Response(200, json=data)
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload, count=2)
         status, _, progress, _ = perform(store, vault, alice, client)
@@ -242,7 +247,7 @@ def test_oversized_job_is_skipped_before_billing_and_next_job_proceeds(platform,
     def transport(request):
         calls.append(request)
         return reply(request)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload, count=2)
         with store.db:
@@ -265,7 +270,7 @@ def test_cancellation_after_bad_job_prevents_next_paid_request(platform, payload
             with store.db:
                 store.db.execute("UPDATE app_runs SET status='cancel_requested' WHERE status='running'")
             return malformed(request, "schema")
-        with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        with fake_client(transport) as client:
             status, _, progress, _ = perform(store, vault, alice, client)
         assert status == "cancelled" and len(calls) == 1
         assert progress["failed"] == 1 and progress["pending"] == 3
@@ -280,7 +285,7 @@ def test_partial_batch_still_sends_completion_digest_with_failed_count(platform,
     def telegram(request):
         sent.append(json.loads(request.content))
         return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(provider)) as client, httpx.Client(transport=httpx.MockTransport(telegram)) as delivery:
+    with Store(db) as store, fake_client(provider) as client, httpx.Client(transport=httpx.MockTransport(telegram)) as delivery:
         vault = Vault(key)
         settings = prepare(store, vault, alice, payload)
         settings.telegram_enabled, settings.notify_quiet, settings.telegram_chat = True, True, "123"
@@ -293,20 +298,19 @@ def test_partial_batch_still_sends_completion_digest_with_failed_count(platform,
 
 
 @pytest.mark.parametrize("body,screening", [
-    ({}, "llm"), ({"choices": []}, "llm"), ({"choices": [None]}, "llm"),
-    ({"choices": [{}]}, "llm"), ({"choices": [{"finish_reason": "stop", "message": []}]}, "llm"),
-    ({"choices": [{"finish_reason": "stop", "message": {}}]}, "llm"),
-    ({"choices": [{"finish_reason": "stop", "message": {"content": []}}]}, "llm"),
-    ({"choices": [{"message": {"content": "{}"}}]}, "llm"),
-    ({}, "jev"), ({"answers": []}, "jev"),
+    ({}, "llm"), ({"content": None}, "llm"), ({"content": "text"}, "llm"),
+    ({"content": [None]}, "llm"), ({"content": [{}]}, "llm"),
+    ({"content": [{"type": "text", "text": "{}"}]}, "llm"),
+    ({"content": [{"type": "text", "text": "{}"}], "stop_reason": "unexpected"}, "llm"),
+    ({}, "jev"), ({"content": []}, "jev"),
 ])
 def test_unusable_provider_envelope_stops_the_batch_immediately(platform, payload, body, screening):
     db, key, alice, _ = platform
     calls = []
     def transport(request):
         calls.append(request)
-        return httpx.Response(200, json=body)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        return httpx2.Response(200, json=body)
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload, screening=screening)
         status, run, progress, _ = perform(store, vault, alice, client)
@@ -316,133 +320,56 @@ def test_unusable_provider_envelope_stops_the_batch_immediately(platform, payloa
         assert store.db.execute("SELECT charged_usd,status FROM usage_ledger").fetchone()[0] is None
 
 
-@pytest.mark.parametrize("counters,expected_tokens", [
-    ({}, (None, None)), ({"prompt_tokens": 100}, (100, None)),
-    ({"completion_tokens": 5}, (None, 5)),
-    ({"prompt_tokens": True, "completion_tokens": -1}, (None, None)),
+@pytest.mark.parametrize("usage", [
+    {}, {"input_tokens": 100}, {"output_tokens": 5}, {"input_tokens": True, "output_tokens": -1},
+    {"input_tokens": "100", "output_tokens": 5}, {"input_tokens": 2**63, "output_tokens": 5},
+    {"input_tokens": 10**400, "output_tokens": 5}, [],
 ])
-@pytest.mark.parametrize("provider_error", [False, True])
-def test_reported_cost_is_preserved_without_complete_token_counters(platform, payload, counters, expected_tokens, provider_error):
+def test_unusable_token_counters_keep_the_reservation_without_rejecting_a_valid_answer(platform, payload, usage):
     db, key, alice, _ = platform
     calls = []
     def transport(request):
         calls.append(request)
-        data = {"error": {"code": 502}} if provider_error else reply(request).json()
-        data["usage"] = {"cost": .25} | counters
-        return httpx.Response(200, json=data)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        return with_usage(reply(request), usage)
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload, count=1)
         status, _, progress, _ = perform(store, vault, alice, client)
-        assert len(calls) == 1 and status == ("partial" if provider_error else "complete")
+        assert len(calls) == 1 and status == "complete"
         ledger = store.db.execute("SELECT * FROM usage_ledger").fetchone()
-        assert ledger["charged_usd"] == .25 and ledger["status"] == "usage_partial"
-        assert (ledger["input_tokens"], ledger["output_tokens"]) == expected_tokens
-        assert store.spending(alice) == .25
+        assert ledger["charged_usd"] is None and ledger["status"] == "usage_unknown"
+        assert (ledger["input_tokens"], ledger["output_tokens"]) == (None, None)
+        assert store.spending(alice) == ledger["reserved_usd"] > 0
 
 
-def test_known_charge_without_tokens_enforces_budget_before_next_job(platform, payload):
+@pytest.mark.parametrize("output_tokens", [10**6, 2**62])
+def test_large_reported_usage_enforces_budget_before_next_job(platform, payload, output_tokens):
     db, key, alice, _ = platform
     calls = []
     def transport(request):
         calls.append(request)
-        data = malformed(request, "schema").json()
-        data["usage"] = {"cost": .5}
-        return httpx.Response(200, json=data)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        return with_usage(malformed(request, "schema"), {"input_tokens": 100, "output_tokens": output_tokens})
+    with Store(db) as store, fake_client(transport) as client:
         vault = Vault(key)
         prepare(store, vault, alice, payload)
         status, run, progress, _ = perform(store, vault, alice, client)
         assert status == "partial" and len(calls) == 1 and progress["pending"] == 3
-        assert "budget reached" in run["error"] and store.spending(alice) == .5
+        assert "budget reached" in run["error"]
+        assert store.spending(alice) == pytest.approx((100 * 2 + output_tokens * 10) / 1_000_000)
 
 
-@pytest.mark.parametrize("status_code", [400, 402, 429, 502])
-def test_non_200_reported_charge_is_retained_without_token_counters(platform, payload, status_code):
-    db, key, alice, _ = platform
-    calls = []
-    def transport(request):
-        calls.append(request)
-        return httpx.Response(status_code, json={"error": {"message": "fake-openrouter-only"}, "usage": {"cost": .25}})
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
-        vault = Vault(key)
-        prepare(store, vault, alice, payload)
-        status, run, progress, _ = perform(store, vault, alice, client)
-        assert status == "partial" and len(calls) == 1 and progress["pending"] == 3
-        assert f"HTTP {status_code}" in run["error"] and "fake-openrouter-only" not in run["error"]
-        assert store.spending(alice) == .25
-        ledger = store.db.execute("SELECT charged_usd,status FROM usage_ledger").fetchone()
-        assert tuple(ledger) == (.25, "usage_partial")
-
-
-@pytest.mark.parametrize("stage", ["text", "jev"])
-@pytest.mark.parametrize("status_code", [200, 502])
-@pytest.mark.parametrize("counter", [2**63, 10**100])
-def test_oversized_token_counters_do_not_discard_reported_cost(platform, stage, status_code, counter):
-    from job_radar.platform.evaluation import Evaluator, ProviderError
-    db, key, alice, _ = platform
-    with Store(db) as store:
-        vault = Vault(key)
-        store.save_secret(alice, "openrouter", "fake-openrouter-only", vault)
-        settings = store.settings(alice)
-        run_id = store.enqueue(alice, "evaluate")
-        field = "prompt_tokens" if stage == "text" else "input_tokens"
-        body = {"error": {"code": 502}, "usage": {"cost": .25, field: counter}}
-        with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status_code, json=body))) as client:
-            evaluator = Evaluator(store, vault, alice, run_id, settings, client)
-            with pytest.raises(ProviderError):
-                evaluator.request(stage, {"model": settings.openrouter_model if stage == "text" else settings.openrouter_jev_model})
-        ledger = store.db.execute("SELECT charged_usd,input_tokens,output_tokens,status FROM usage_ledger").fetchone()
-        assert tuple(ledger) == (.25, None, None, "usage_partial")
-        assert store.spending(alice) == .25
-
-
-def test_large_integer_reported_cost_uses_real_storage_and_blocks_more_work(platform, payload):
-    db, key, alice, _ = platform
-    calls = []
-    def transport(request):
-        calls.append(request)
-        data = malformed(request, "schema").json()
-        data["usage"] = {"cost": 10**20}
-        return httpx.Response(200, json=data)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
-        vault = Vault(key)
-        prepare(store, vault, alice, payload)
-        status, run, progress, _ = perform(store, vault, alice, client)
-        assert status == "partial" and len(calls) == 1 and progress["pending"] == 3
-        assert "budget reached" in run["error"] and store.spending(alice) == 1e20
-
-
-@pytest.mark.parametrize("cost", [10**400, "0.25", True, -1])
-def test_unusable_cost_metadata_stops_safely_and_retains_reservation(platform, payload, cost):
-    db, key, alice, _ = platform
-    calls = []
-    def transport(request):
-        calls.append(request)
-        data = reply(request).json()
-        data["usage"] = {"cost": cost}
-        return httpx.Response(200, json=data)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
-        vault = Vault(key)
-        prepare(store, vault, alice, payload)
-        status, run, progress, _ = perform(store, vault, alice, client)
-        assert status == "partial" and len(calls) == 1 and progress["pending"] == 3
-        ledger = store.db.execute("SELECT charged_usd,status,reserved_usd FROM usage_ledger").fetchone()
-        assert ledger["charged_usd"] is None and ledger["status"] == "uncertain" and ledger["reserved_usd"] > 0
-
-
-@pytest.mark.parametrize("failure", [401, 402, 503, "timeout"])
+@pytest.mark.parametrize("failure", [401, 402, 503, 529, "timeout"])
 def test_default_jev_systemic_failure_stops_before_next_job(platform, payload, failure):
     db, key, alice, _ = platform
     vault, calls = Vault(key), []
     def transport(request):
-        calls.append(request.url.path)
+        calls.append(kind(request))
         if failure == "timeout":
-            raise httpx.ReadTimeout("fake-openrouter-only", request=request)
-        return httpx.Response(failure, text="fake-openrouter-only")
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+            raise httpx2.ReadTimeout("fake-anthropic-only-key", request=request)
+        return httpx2.Response(failure, text="fake-anthropic-only-key")
+    with Store(db) as store, fake_client(transport) as client:
         prepare(store, vault, alice, payload, screening="jev")
         status, run, progress, results = perform(store, vault, alice, client)
-        assert status == "partial" and calls == ["/api/v1/systemone"]
+        assert status == "partial" and calls == ["screening"]
         assert progress["failed"] == 1 and progress["pending"] == 3 and progress["evaluated"] == 0
-        assert "fake-openrouter-only" not in json.dumps(results) + run["error"]
+        assert "fake-anthropic-only-key" not in json.dumps(results) + run["error"]

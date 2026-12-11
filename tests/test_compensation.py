@@ -1,6 +1,5 @@
 import json
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -14,6 +13,7 @@ from job_radar.platform.store import Store
 from job_radar.storage.repository import now
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
+from anthropic_fakes import SCREENING_MODEL, TEXT_MODEL, client as fake_client, message, prompt
 
 
 @pytest.mark.parametrize('lower,upper,expected', [
@@ -148,7 +148,7 @@ def test_both_ai_stages_extract_separate_flags_without_extra_requests(platform, 
     db, key, alice, _ = platform
     vault = Vault(key)
     with Store(db) as store:
-        store.save_secret(alice, 'openrouter', 'synthetic-test-key', vault)
+        store.save_secret(alice, 'anthropic', 'synthetic-test-key', vault)
         run = store.enqueue(alice, 'evaluate')
         job = dict(store.db.execute('SELECT * FROM jobs').fetchone()) | {'description': 'An annual cash bonus is offered. No employee equity awards are offered.'}
         settings = store.settings(alice)
@@ -159,7 +159,7 @@ def test_both_ai_stages_extract_separate_flags_without_extra_requests(platform, 
             payload = json.loads(request.content); calls.append(payload)
             if stage == 'jev':
                 answers = {}
-                for cid, question in payload['questions'].items():
+                for cid, question in prompt(request)['questions'].items():
                     if cid.endswith('__evidence'):
                         answer = dict(choice='p1', confidence=.9)
                     elif cid.startswith('__benefit_'):
@@ -171,13 +171,13 @@ def test_both_ai_stages_extract_separate_flags_without_extra_requests(platform, 
                     answers[cid] = answer
                 body = {'answers': answers}
             else:
-                properties = payload['response_format']['json_schema']['schema']['properties']
+                properties = payload['output_config']['format']['schema']['properties']
                 assert 'bonus' in properties and 'equity' in properties
                 result = Assessment(findings=[Finding(criterion_id=c.id, value='unknown' if c.kind=='requirement' else None)
                     for c in settings.active_criteria()], bonus=BenefitFlag(value='yes', confidence=.9, evidence=['p1']), equity=BenefitFlag(value='no', confidence=.9, evidence=['p1']))
-                body = {'choices': [{'finish_reason': 'stop', 'message': {'content': result.model_dump_json()}}]}
-            return httpx.Response(200, json=body | {'usage': {'prompt_tokens': 100, 'completion_tokens': 50, 'cost': .0001}})
-        with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+                body = result.model_dump_json()
+            return message(body, model=SCREENING_MODEL if stage == 'jev' else TEXT_MODEL, input_tokens=100, output_tokens=50)
+        with fake_client(transport) as client:
             evaluator = Evaluator(store, vault, alice, run, settings, client)
             result = evaluator.jev(state) if stage == 'jev' else evaluator.text(state)
         assert len(calls) == 1

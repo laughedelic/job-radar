@@ -4,7 +4,7 @@ Contributions are welcome. Keep changes focused, tested, and aligned with the pr
 
 ## Scope
 
-- **In scope**: freehire vacancy discovery, multi-user FastAPI/Jinja2/SQLite dashboard, configurable criteria/weights, encrypted per-account BYOK OpenRouter/Telegram credentials, budgeted AI evaluation, plain notes, manual application tracking, and optional email/Telegram digests.
+- **In scope**: freehire vacancy discovery, multi-user FastAPI/Jinja2/SQLite dashboard, configurable criteria/weights, encrypted per-account BYOK Anthropic/Telegram credentials, budgeted AI evaluation, plain notes, manual application tracking, and optional email/Telegram digests.
 - **Out of scope**: automatic job applications, web crawlers or company web research, company-level AI scoring, external CDNs, or a frontend build pipeline.
 
 ## Local setup & tests

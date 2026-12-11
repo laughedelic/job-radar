@@ -15,7 +15,7 @@ from job_radar.platform.security import Vault
 from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
-from test_openrouter import reply
+from anthropic_fakes import client as fake_client, kind, reply
 
 
 @pytest.mark.parametrize('decision',['want_to_apply','ignore','applied'])
@@ -66,12 +66,12 @@ def test_decision_after_enqueue_skips_all_provider_work(platform,targeted,decisi
         options.screening='llm'
         store.save_settings(alice,options)
         vault=Vault(key)
-        store.save_secret(alice,'openrouter','fake-openrouter-only',vault)
+        store.save_secret(alice,'anthropic','fake-anthropic-only-key',vault)
         run_id=store.enqueue(alice,'evaluate',1 if targeted else None)
         with store.transaction():
             store.db.execute("INSERT INTO user_jobs(user_id,job_id,state,updated_at) VALUES (?,1,?,'now')",(alice,decision))
         calls=[]
-        with httpx.Client(transport=httpx.MockTransport(lambda request:calls.append(request) or reply(request))) as client:
+        with fake_client(lambda request:calls.append(request) or reply(request)) as client:
             assert execute_run(store,vault,store.claim(),client=client)=='complete'
         assert not calls and not store.db.execute('SELECT 1 FROM usage_ledger').fetchone()
         assert not store.db.execute('SELECT 1 FROM evaluations').fetchone()
@@ -87,17 +87,17 @@ def test_decision_during_screening_stops_paid_brief_and_retains_screening_charge
         options.summaries=True
         store.save_settings(alice,options)
         vault=Vault(key)
-        store.save_secret(alice,'openrouter','fake-openrouter-only',vault)
+        store.save_secret(alice,'anthropic','fake-anthropic-only-key',vault)
         run_id=store.enqueue(alice,'evaluate')
         calls=[]
         def respond(request):
-            calls.append(request.url.path)
+            calls.append(kind(request))
             with store.transaction():
                 store.db.execute("INSERT INTO user_jobs(user_id,job_id,state,updated_at) VALUES (?,1,?,'now')",(alice,decision))
             return reply(request)
-        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with fake_client(respond) as client:
             assert execute_run(store,vault,store.claim(),client=client)=='complete'
-        assert calls==['/api/v1/systemone']
+        assert calls==['screening']
         assert store.db.execute('SELECT count(*) FROM usage_ledger').fetchone()[0]==1
         assert store.db.execute('SELECT charged_usd FROM usage_ledger').fetchone()[0]>0
         result=store.run_results(alice,run_id)[0]
@@ -113,11 +113,11 @@ def test_new_job_with_manual_feedback_still_evaluates(platform):
         options.screening='llm'
         store.save_settings(alice,options)
         vault=Vault(key)
-        store.save_secret(alice,'openrouter','fake-openrouter-only',vault)
+        store.save_secret(alice,'anthropic','fake-anthropic-only-key',vault)
         with store.transaction():
             store.db.execute("INSERT INTO user_jobs(user_id,job_id,state,overrides_json,updated_at) VALUES (?,1,'new',?,'now')",(alice,json.dumps({'technical_fit':7})))
         run_id=store.enqueue(alice,'evaluate')
-        with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        with fake_client(reply) as client:
             assert execute_run(store,vault,store.claim(),client=client)=='complete'
         assert store.run_results(alice,run_id)[0]['pending'] is False
         assert json.loads(store.db.execute('SELECT overrides_json FROM user_jobs WHERE user_id=?',(alice,)).fetchone()[0])=={'technical_fit':7}
@@ -131,7 +131,7 @@ def test_decision_at_paid_reservation_stops_transport_without_a_failure(platform
         options.screening='llm'
         store.save_settings(alice,options)
         vault=Vault(key)
-        store.save_secret(alice,'openrouter','fake-openrouter-only',vault)
+        store.save_secret(alice,'anthropic','fake-anthropic-only-key',vault)
         run_id=store.enqueue(alice,'evaluate')
         reserve=store.reserve
         def decide_then_reserve(*args,**kwargs):
@@ -140,7 +140,7 @@ def test_decision_at_paid_reservation_stops_transport_without_a_failure(platform
             return reserve(*args,**kwargs)
         monkeypatch.setattr(store,'reserve',decide_then_reserve)
         calls=[]
-        with httpx.Client(transport=httpx.MockTransport(lambda request:calls.append(request) or reply(request))) as client:
+        with fake_client(lambda request:calls.append(request) or reply(request)) as client:
             assert execute_run(store,vault,store.claim(),client=client)=='complete'
         assert not calls
         assert not store.db.execute('SELECT 1 FROM usage_ledger').fetchone()
@@ -182,9 +182,9 @@ def test_profile_and_posting_changes_do_not_restart_review_for_a_decided_job(pla
         options.screening='llm'
         store.save_settings(alice,options)
         vault=Vault(key)
-        store.save_secret(alice,'openrouter','fake-openrouter-only',vault)
+        store.save_secret(alice,'anthropic','fake-anthropic-only-key',vault)
         calls=[]
-        with httpx.Client(transport=httpx.MockTransport(lambda request:calls.append(request) or reply(request))) as client:
+        with fake_client(lambda request:calls.append(request) or reply(request)) as client:
             store.enqueue(alice,'evaluate')
             assert execute_run(store,vault,store.claim(),client=client)=='complete'
             original=store.db.execute('SELECT result_json FROM evaluations WHERE user_id=?',(alice,)).fetchone()[0]

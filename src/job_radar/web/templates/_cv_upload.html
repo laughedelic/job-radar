@@ -1,6 +1,6 @@
 <section class="cv-panel">
 {% if document %}<h2>Current CV</h2><p class="cv-filename">{{ document.filename }}</p><p class="small muted">{{ '%.0f'|format(document.size / 1024) }} KiB · {{ document.updated_at[:16]|replace('T',' ') }} UTC</p>{% endif %}
-<p class="small muted">Extracted text is sent to OpenRouter only when you run search suggestions or AI evaluation.</p>
+<p class="small muted">Extracted text is sent to the Anthropic API only when you run search suggestions or AI evaluation.</p>
 {% if document_error|default('') %}<p class="notice notice-error">{{ document_error }}</p>{% endif %}
 <form action="/preferences/cv/upload" method="post" enctype="multipart/form-data" data-cv-upload>
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ document.revision if document else 'none' }}">
