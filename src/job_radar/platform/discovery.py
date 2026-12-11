@@ -285,6 +285,16 @@ def role_usefulness(store, user_id, settings):
     return {rkey: _summarize_usefulness(jids, outcomes) for rkey, jids in by_role.items()}
 
 
+# A one-time collection sweep reads each query to the end of the source's result window
+# (freehire pages at most 10,000 results), newest first.
+SWEEP_LIMIT = 10000
+
+
+def source_window(settings):
+    """Days of source indexing to search; defaults to the automatic age limit."""
+    return settings.source_window_days or settings.queue_max_age_days
+
+
 def collect(store, source, settings, user_id, cancelled, *, run_id=None):
     """Use the proven ingestion transaction/protocol, with opaque owner-scoped IDs."""
     from job_radar.config import Profile
@@ -294,9 +304,10 @@ def collect(store, source, settings, user_id, cancelled, *, run_id=None):
     for search in effective_searches(settings):
         if not search.enabled:continue
         searches.append(PersonalSegment(id=segment_id(user_id, search),name=search.name,search=search))
-    config=PersonalConfig(searches=searches,open_within_days=settings.queue_max_age_days,
-                        max_records_per_search=settings.collection_limit)
-    redistribute = bool(settings.redistribute_collection_quota and len(searches) > 1)
+    sweep = settings.collection_sweep
+    config=PersonalConfig(searches=searches,open_within_days=source_window(settings),
+                        max_records_per_search=SWEEP_LIMIT if sweep else settings.collection_limit)
+    redistribute = bool(settings.redistribute_collection_quota and len(searches) > 1 and not sweep)
     quality = segment_usefulness(store, user_id, settings) if redistribute else None
     def pending_needed():
         plan = plan_queue(store, user_id, settings, run_id=run_id)
@@ -304,7 +315,8 @@ def collect(store, source, settings, user_id, cancelled, *, run_id=None):
         return max(0, settings.max_jobs - ready)
     return ingest(store,source,config,Profile(),discovery_country=settings.country,
                   cancelled=cancelled,owner_id=user_id,cursor_owner=user_id,app_run_id=run_id,classify_jobs=False,
-                  redistribute=redistribute,segment_quality=quality,pending_needed=pending_needed if redistribute else None)
+                  redistribute=redistribute,segment_quality=quality,pending_needed=pending_needed if redistribute else None,
+                  sweep=sweep)
 
 
 class PersonalSegment(BaseModel):

@@ -144,6 +144,13 @@ class Settings(BaseModel):
     searches: list[DiscoverySearch] = Field(default_factory=list, max_length=10)
     queue_fresh_days: int = Field(default=14, ge=1, le=365)
     queue_max_age_days: int = Field(default=60, ge=1, le=365)
+    # "discovered" ages postings from when Job Radar first stored them, so a long-open
+    # posting counts as new when it is first found; "posted" keeps the source date.
+    queue_age_basis: Literal["posted", "discovered"] = "posted"
+    # Source search window (freehire open_within_days); 0 follows queue_max_age_days.
+    source_window_days: int = Field(default=0, ge=0, le=365)
+    # Frozen collect-run intent only; account forms never set this.
+    collection_sweep: bool = False
     queue_backlog_percent: int = Field(default=20, ge=0, le=100)
     reject_threshold: float = Field(default=.85, ge=.5, le=1)
     auto_reject: bool = True

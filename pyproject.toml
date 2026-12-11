@@ -1,6 +1,6 @@
 [project]
 name = "job-radar"
-version = "0.12.0"
+version = "0.13.0"
 description = "Multi-user vacancy discovery, budgeted OpenRouter AI evaluation, tracking and alerts"
 readme = "README.md"
 license = "MIT"

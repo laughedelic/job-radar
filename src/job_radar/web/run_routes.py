@@ -63,6 +63,9 @@ def install(app, auth, db_path, forms, read_page, render):
                 raise HTTPException(400,'Invalid refresh scope')
         if data.get('retry_ai')=='on' and (not target or data.get('mode')!='evaluate'):
             raise HTTPException(400,'Confirm retries for a single vacancy')
+        sweep=data.get('sweep')=='on'
+        if sweep and (target or data.get('mode')!='collect'):
+            raise HTTPException(400,'A collection sweep is a collect-only run')
         with Store(db_path) as store:
             setup=store.db.execute('SELECT setup_complete FROM workspace_state WHERE user_id=?',(user['id'],)).fetchone()
             if setup and not setup[0]:
@@ -70,7 +73,7 @@ def install(app, auth, db_path, forms, read_page, render):
             if target and not discovery.in_scope(store, user["id"], target):
                 raise HTTPException(404, "Vacancy not found")
             try:
-                run_id=store.enqueue(user["id"], str(data.get("mode", "evaluate")), target, retry_ai=data.get("retry_ai")=="on", refresh_scope=refresh_scope)
+                run_id=store.enqueue(user["id"], str(data.get("mode", "evaluate")), target, retry_ai=data.get("retry_ai")=="on", refresh_scope=refresh_scope, sweep=sweep)
             except ValueError as exc:
                 if str(exc)==DECIDED_JOB_MESSAGE:
                     raise HTTPException(400,DECIDED_JOB_MESSAGE) from None

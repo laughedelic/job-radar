@@ -6,7 +6,7 @@ Open **Overview** after signing in. Its setup checklist guides you through the r
 
 - **Your profile** (`/preferences`): Upload a PDF, DOCX, ODT, TXT, or MD CV (parsed in a networkless sandbox) and describe your target role. Optional tabs cover **Additional experience**, **Additional skills**, **Additional education**, and **Filtering notes**.
 - **Location preferences** (`/preferences/location`): Set your residence, accepted destination countries/cities (with per-destination Remote/Hybrid/Office choices), and excluded remote countries.
-- **Search preferences** (`/preferences/search`): Employment types, working languages, and posting age limits.
+- **Search preferences** (`/preferences/search`): Employment types, working languages, posting age limits, whether age counts from the original posting date or from when Job Radar first found a posting, and how far back to search the source. **Collection** can sweep all still-open postings once, without AI review.
 - **Compensation** (`/preferences/compensation`) & **Product preferences** (`/preferences/products`): Optional annual base-pay target, equity preference, and product anti-interests (flagging overlaps for human review without auto-rejecting).
 - **Evaluation criteria & Ranking weights** (`/criteria`, `/weights`): Enable, edit, or add custom must-have / rating criteria. Weights are applied locally and recalculate match scores without calling AI.
 - **Search setup** (`/searches`): Generate queries **From your profile** (AI draft), pick **Starter presets**, or **Write your own** (**Open Advanced →**). Previewing never activates a search—confirm with **Use this search**.

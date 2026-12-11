@@ -30,7 +30,7 @@ MAX_FACT_ITEMS = 30
 PREFERENCE_FIELDS = {
     'profile': ('target_roles',),
     'location': ('country', 'work_preferences'),
-    'search': ('search_notes', 'queue_max_age_days', 'queue_fresh_days'),
+    'search': ('search_notes', 'queue_max_age_days', 'queue_fresh_days', 'queue_age_basis', 'source_window_days'),
     'compensation': ('currency', 'salary_min', 'equity_expected'),
     'products': ('product_anti_interests',),
     'weights': ('equity_weight',),
