@@ -368,7 +368,14 @@ def test_age_from_discovery_treats_long_open_postings_as_new_when_first_found(qu
     by_posting = settings(store, alice)
     assert queue_metadata(job, by_posting, AT)['deferred'] == 'age_limit'
     fresh = queue_metadata(job, by_posting.model_copy(update={'queue_age_basis': 'discovered'}), AT)
-    assert fresh == {'age_days': 2, 'age_basis': 'first_seen_at', 'deferred': None, 'lane': 'fresh'}
+    assert fresh == {'age_days': 2, 'age_basis': 'first_seen_at', 'posting_dated': True, 'deferred': None, 'lane': 'fresh'}
     # Discovery time never moves a posting into the future, and other signals still apply.
     job['first_seen_at'] = (AT + timedelta(days=1)).isoformat()
     assert queue_metadata(job, by_posting.model_copy(update={'queue_age_basis': 'discovered'}), AT)['age_basis'] == 'posted_at'
+
+
+def test_search_draft_samples_follow_the_effective_source_window():
+    from job_radar.platform import search_suggestions
+    base = Settings()
+    assert search_suggestions.profile_hash(base) == search_suggestions.profile_hash(base.model_copy(update={'source_window_days': base.queue_max_age_days}))
+    assert search_suggestions.profile_hash(base) != search_suggestions.profile_hash(base.model_copy(update={'source_window_days': 365}))

@@ -38,7 +38,7 @@
       <div class="card-top" data-effective-state="{{ job.effective_state.code }}"><span class="company-avatar" aria-hidden="true">{{ job.company[:1]|upper }}</span><span class="company-name">{{ job.company }}</span><span class="tag {{ outcome_class(job.effective_state.code) if job.effective_state.is_outcome else status_class(job.effective_state.code, job.effective_state.context) }}">{{ job.effective_state.label }}</span></div>
       <a class="job-title" href="{{ job_url(job.id,return_to) }}">{{ job.title }}</a>
       {% if job.location %}<div class="job-location">{{ job.location }}</div>{% endif %}
-      <p class="small muted">{% if job.queue.age_days is not none %}{{ job.queue.age_days }} day{{ '' if job.queue.age_days == 1 else 's' }} {{ 'since posting' if job.queue.age_basis == 'posted_at' else 'since discovery · posting date unknown' }}{% endif %}{% if job.queue.deferred and job.queue.deferred not in ('ignore', 'applied', 'want_to_apply') %} · {{ queue_reasons[job.queue.deferred] }}{% endif %}</p>
+      <p class="small muted">{% if job.queue.age_days is not none %}{{ job.queue.age_days }} day{{ '' if job.queue.age_days == 1 else 's' }} {{ 'since posting' if job.queue.age_basis == 'posted_at' else 'since discovery' if job.queue.posting_dated else 'since discovery · posting date unknown' }}{% endif %}{% if job.queue.deferred and job.queue.deferred not in ('ignore', 'applied', 'want_to_apply') %} · {{ queue_reasons[job.queue.deferred] }}{% endif %}</p>
       {% set card_summary = job.assessment.get('position_summary') or job.assessment.summary %}
       <p class="job-excerpt">{{ card_summary if job.assessment.get('position_summary') else card_summary[:190] ~ ('…' if card_summary|length > 190 else '') }}</p>
     </div>

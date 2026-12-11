@@ -234,7 +234,7 @@ def candidate_profile(settings):
 def profile_hash(settings):
     # Locations are compiled separately; location-only edits need no regeneration.
     return fingerprint(candidate_profile(settings) | {
-        'age_days': settings.queue_max_age_days,
+        'age_days': discovery.source_window(settings),
         'preferences': search_preferences.generator_preferences(settings),
         'cv': settings.cv_context.text_hash if settings.cv_context else None,
         'generator_version': 5,

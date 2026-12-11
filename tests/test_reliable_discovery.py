@@ -425,7 +425,7 @@ def test_collection_sweep_reads_the_whole_source_window_once_without_ai(platform
         requests.clear()
         swept=discovery.collect(store,client,settings.model_copy(update={'collection_sweep':True}),alice,lambda:False)
         assert sum(r['retrieved'] for r in swept)==1150  # past any routine limit, to the end of the list
-        assert [r['offset'] for r in requests]==[str(n) for n in range(0,1150,100)] and {r['limit'] for r in requests}=={'100'}
+        assert [r['offset'] for r in requests]==[str(n) for n in range(0,1150,20)] and {r['limit'] for r in requests}=={'20'}
         assert store.db.execute("SELECT count(*) FROM user_discoveries d JOIN jobs j ON j.id=d.job_id WHERE d.user_id=? AND j.public_slug LIKE 'sweep-%'",(alice,)).fetchone()[0]==1150
         assert discovery.source_window(Settings(queue_max_age_days=45))==45
 
@@ -455,3 +455,31 @@ def test_collection_sweep_bypasses_the_shared_source_cache(platform,monkeypatch,
         store.enqueue(alice,'collect',sweep=sweep)
         execute_run(store,Vault(key),store.claim())
     assert seen==[not sweep]  # a sweep re-reads deep pages fresh instead of reusing cached ones
+
+
+
+def test_collection_sweep_keeps_the_routine_cursor_and_resumes_after_an_interruption(platform,payload):
+    db,key,alice,bob=platform
+    settings=Settings(searches=[discovery.DiscoverySearch(name='Private',query='engineer')],collection_limit=3)
+    offsets=[]
+    def page(request):
+        limit,offset=int(request.url.params['limit']),int(request.url.params['offset'])
+        offsets.append(offset)
+        return httpx.Response(200,json={'data':[payload|{'public_slug':f'resume-{i}'} for i in range(offset,min(offset+limit,200))],
+            'meta':{'total':200,'limit':limit,'offset':offset}})
+    sweep=settings.model_copy(update={'collection_sweep':True})
+    cursors=lambda store:dict(store.db.execute('SELECT query_key,next_offset FROM discovery_cursors WHERE user_id=?',(alice,)).fetchall())
+    with Store(db) as store,FreehireClient(transport=httpx.MockTransport(page),interval=0) as client:
+        discovery.collect(store,client,settings,alice,lambda:False)
+        routine=cursors(store)
+        assert len(routine)==1
+        # A sweep cut short during its third page keeps its own progress and leaves the routine cursor alone.
+        offsets.clear()
+        results=discovery.collect(store,client,sweep,alice,lambda:len(offsets)>=3)
+        assert results[0]['status']=='cancelled' and offsets==[0,20,40]
+        progress={k:v for k,v in cursors(store).items() if k.startswith('sweep:')}
+        assert list(progress.values())==[40] and {k:v for k,v in cursors(store).items() if not k.startswith('sweep:')}==routine
+        offsets.clear()
+        discovery.collect(store,client,sweep,alice,lambda:False)
+        assert offsets[0]==40 and offsets[-1]==180  # resumes after the last saved page
+        assert cursors(store)==routine  # a finished sweep clears its progress

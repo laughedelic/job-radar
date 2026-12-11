@@ -49,7 +49,7 @@ def queue_metadata(job, settings, at=None, explicit=False):
             reason = "age_limit"
         elif settings.location_prefilter and outside_destinations(job, settings.location_setup):
             reason = "outside_destinations"
-    return {"age_days": age, "age_basis": basis if dated else "unknown", "deferred": reason,
+    return {"age_days": age, "age_basis": basis if dated else "unknown", "posting_dated": bool(posted and posted <= at), "deferred": reason,
             "lane": "fresh" if age is not None and age <= settings.queue_fresh_days else "backlog"}
 
 

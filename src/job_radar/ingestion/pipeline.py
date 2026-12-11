@@ -112,8 +112,13 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                     windows.append(('backfill',max(fresh_quota,next_offset-min(2,back_quota//4)),back_quota))
                 elif not owner:
                     windows = [('newest',0,quota)]  # Preserve legacy CLI paging.
+                sweep_key = 'sweep:'+query_key
                 if sweep:
-                    windows = [('newest',0,quota)]  # One-time sweep: read the whole window from the top.
+                    # One-time sweep: read the whole window from the top, resuming where a sweep
+                    # cut short by its deadline stopped. It never moves the routine cursor.
+                    resume = repo.db.execute('SELECT next_offset FROM discovery_cursors WHERE user_id=? AND query_key=?', (owner,sweep_key)).fetchone() if owner else None
+                    start = min(resume['next_offset'], 9999) if resume else 0
+                    windows = [('sweep',start,quota-start)]
                 detail = {'query':index+1,'cap_reached':False,'next_offset':next_offset,'new':0,'updated':0,'duplicate':0,'retrieved':0,
                     'distinct_retrieved':0,'additional_in_run':0,'overlap_in_run':0,'rejected':0}
                 earlier_queries, query_seen = set(batch_seen), set()
@@ -131,7 +136,7 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                         end = request['offset']+request['limit']
                         exhausted = not page.source_count or end>=min(page.meta.total,10000)
                         if lane=='newest' and next_offset>=min(total,10000):next_offset=refresh_size
-                        if lane=='backfill' or not cursor:
+                        if lane=='backfill' or not cursor and not sweep:
                             next_offset = refresh_size if exhausted else end
                         detail.update(total=page.meta.total,cap_reached=page.meta.total>quota,
                                       query_bound_reached=page.meta.total>10000,next_offset=next_offset)
@@ -149,7 +154,14 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                                 page_counts['retrieved'] += 1
                             repo.db.execute('INSERT INTO ingestion_pages (run_id,params_json,meta_json,record_count,fetched_at) VALUES (?,?,?,?,?)',
                                             (run_id, json.dumps(request), json.dumps(raw['meta']), page.source_count, now()))
-                            if owner:
+                            if owner and sweep:
+                                if exhausted or end>=quota:
+                                    repo.db.execute('DELETE FROM discovery_cursors WHERE user_id=? AND query_key=?', (owner,sweep_key))
+                                else:
+                                    repo.db.execute('''INSERT INTO discovery_cursors VALUES (?,?,?,0,?)
+                                        ON CONFLICT(user_id,query_key) DO UPDATE SET next_offset=excluded.next_offset,updated_at=excluded.updated_at''',
+                                        (owner,sweep_key,end,now()))
+                            elif owner:
                                 repo.db.execute('''INSERT INTO discovery_cursors VALUES (?,?,?,?,?)
                                     ON CONFLICT(user_id,query_key) DO UPDATE SET next_offset=excluded.next_offset,turn=excluded.turn,updated_at=excluded.updated_at''',
                                     (owner,query_key,min(10000,next_offset),turn+1,now()))

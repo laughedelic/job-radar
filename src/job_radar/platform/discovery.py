@@ -306,8 +306,7 @@ def collect(store, source, settings, user_id, cancelled, *, run_id=None):
         searches.append(PersonalSegment(id=segment_id(user_id, search),name=search.name,search=search))
     sweep = settings.collection_sweep
     config=PersonalConfig(searches=searches,open_within_days=source_window(settings),
-                        max_records_per_search=SWEEP_LIMIT if sweep else settings.collection_limit,
-                        page_size=100 if sweep else PersonalConfig.model_fields['page_size'].default)
+                        max_records_per_search=SWEEP_LIMIT if sweep else settings.collection_limit)
     redistribute = bool(settings.redistribute_collection_quota and len(searches) > 1 and not sweep)
     quality = segment_usefulness(store, user_id, settings) if redistribute else None
     def pending_needed():
