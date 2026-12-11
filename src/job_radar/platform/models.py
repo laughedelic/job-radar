@@ -139,6 +139,8 @@ class Settings(BaseModel):
     max_jobs: int = Field(default=30, ge=1, le=500)
     collection_limit: int = Field(default=10, ge=1, le=100)
     redistribute_collection_quota: bool = True
+    # Skip automatic review when source tags list only places outside every destination.
+    location_prefilter: bool = True
     searches: list[DiscoverySearch] = Field(default_factory=list, max_length=10)
     queue_fresh_days: int = Field(default=14, ge=1, le=365)
     queue_max_age_days: int = Field(default=60, ge=1, le=365)

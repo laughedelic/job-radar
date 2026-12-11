@@ -189,3 +189,17 @@ def test_screened_only_stays_pending_and_decided_jobs_skip_batch_refresh(platfor
         assert not store.db.execute("SELECT 1 FROM usage_ledger").fetchone()
         run_row = store.db.execute("SELECT progress_json FROM app_runs WHERE id=?", (run_id,)).fetchone()
         assert '"evaluated": 0' in run_row[0] and '"deferred": 1' in run_row[0]
+
+
+def test_completed_assessments_tagged_outside_destinations_still_reach_digests(platform):
+    db, _, alice, _ = platform
+    with Store(db) as store:
+        store.db.execute("UPDATE jobs SET countries='[\"us\"]', regions='[\"north_america\"]' WHERE id=1")
+        store.db.commit()
+        settings = store.settings(alice)
+        assert settings.location_prefilter
+        job = dict(store.db.execute("SELECT * FROM jobs WHERE id=1").fetchone())
+        save_evaluation(store, alice, job, evaluation_key(job, settings), _approved_assessment(settings, "Assessed before the filter."), settings)
+        item = inbox(store, alice)[0]
+        assert item["queue"]["deferred"] == "outside_destinations" and item["ranking"]["status"] == "match"
+        assert len(select_notifications(store, alice, settings)) == 1

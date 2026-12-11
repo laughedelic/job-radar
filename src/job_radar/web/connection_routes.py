@@ -64,11 +64,11 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
 
     def draft_values(settings, draft, section):
         values = settings.model_dump()
-        allowed = {'openrouter_model', 'openrouter_jev_model', 'screening', 'summaries', 'auto_reject', 'run_budget', 'monthly_budget', 'max_jobs', 'collection_limit', 'redistribute_collection_quota', 'reject_threshold', 'queue_fresh_days', 'queue_max_age_days', 'queue_backlog_percent', 'telegram_chat', 'telegram_command_user', 'telegram_enabled', 'telegram_commands_enabled', 'notification_min', 'notification_limit', 'notify_review', 'email_enabled'}
+        allowed = {'openrouter_model', 'openrouter_jev_model', 'screening', 'summaries', 'auto_reject', 'run_budget', 'monthly_budget', 'max_jobs', 'collection_limit', 'redistribute_collection_quota', 'location_prefilter', 'reject_threshold', 'queue_fresh_days', 'queue_max_age_days', 'queue_backlog_percent', 'telegram_chat', 'telegram_command_user', 'telegram_enabled', 'telegram_commands_enabled', 'notification_min', 'notification_limit', 'notify_review', 'email_enabled'}
         for key in allowed:
             if key in draft:
                 values[key] = draft[key] == 'on' if isinstance(values[key], bool) else draft[key]
-            elif draft and isinstance(values[key], bool) and (key in {'summaries', 'auto_reject'} and section == 'ai' or key == 'redistribute_collection_quota' and section in {'queue', 'collection'} and draft.get('collection_options_present') == '1' or key == 'telegram_commands_enabled' and section == 'telegram' or key in {'email_enabled', 'telegram_enabled', 'notify_review'} and section == 'notifications'):
+            elif draft and isinstance(values[key], bool) and (key in {'summaries', 'auto_reject'} and section == 'ai' or key in {'redistribute_collection_quota', 'location_prefilter'} and section in {'queue', 'collection'} and draft.get('collection_options_present') == '1' or key == 'telegram_commands_enabled' and section == 'telegram' or key in {'email_enabled', 'telegram_enabled', 'notify_review'} and section == 'notifications'):
                 values[key] = False
         if section == 'notifications' and draft.get('telegram_commands_present') == '1':
             values['telegram_commands_enabled'] = draft.get('telegram_commands_enabled') == 'on'
@@ -450,7 +450,7 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
             'budget':{'run_budget','monthly_budget'},
             'ai':{'screening','openrouter_model','openrouter_jev_model','summaries','auto_reject','run_budget','monthly_budget','max_jobs','reject_threshold'},
             'evaluation_ai':{'screening','openrouter_model','openrouter_jev_model','summaries','auto_reject','reject_threshold'},
-            'queue':{'max_jobs','collection_limit','redistribute_collection_quota','queue_backlog_percent'},
+            'queue':{'max_jobs','collection_limit','redistribute_collection_quota','location_prefilter','queue_backlog_percent'},
             'telegram':{'telegram_chat','telegram_command_user','telegram_commands_enabled'},
             'notifications':{'email_enabled','telegram_enabled','telegram_commands_enabled','notification_min','notification_limit','notify_review'},
         }
@@ -468,7 +468,7 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
             for key in allowed:
                 if section == 'notifications' and not digest_enabled and key in {'notification_min', 'notification_limit', 'notify_review'}: continue
                 if key == 'auto_reject' and key not in data: continue
-                if key == 'redistribute_collection_quota' and key not in data and data.get('collection_options_present') != '1': continue
+                if key in {'redistribute_collection_quota', 'location_prefilter'} and key not in data and data.get('collection_options_present') != '1': continue
                 if key=='email_enabled' and section!='notifications' and key not in data:continue
                 if key=='telegram_commands_enabled' and section=='notifications' and key not in data and data.get('telegram_commands_present')!='1':continue
                 if section=='telegram' and key in {'telegram_chat','telegram_command_user'} and data.get('update_destination')!='on':continue

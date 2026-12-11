@@ -289,3 +289,49 @@ class WorkLocations(BaseModel):
             key = (choice.anywhere, tuple(sorted((place.kind, place.value, place.country) for place in choice.places)))
             groups.setdefault(key, {'modes': [], 'choice': choice})['modes'].append(mode)
         return list(groups.values())
+
+
+# Freehire tags each posting with coarse source regions derived from its advertised
+# places; `eu` covers wider Europe (Norway, Switzerland, Ukraine, the Balkans) while
+# the UK and CIS stay separate. Plain "Europe" also maps to `eu`, so it can cover UK
+# destinations too. Countries missing here (including ones the source dictionary does
+# not resolve, such as Cuba) disable the location prefilter.
+SOURCE_REGION_COUNTRIES = {
+    'eu': frozenset('AD AL AT BA BE BG CH CY CZ DE DK EE ES FI FO FR GI GR HR HU IE IS IT LI LT LU LV '
+                    'MC ME MK MT NL NO PL PT RO RS SE SI SK SM UA VA XK'.split()),
+    'uk': frozenset('GB GG IM JE'.split()),
+    'north_america': frozenset('US CA'.split()),
+    'latam': frozenset('AR BO BR CL CO CR DO EC GT HN MX NI PA PE PY SV UY VE'.split()),
+    'apac': frozenset('AU BD BN BT CN FJ HK ID IN JP KH KR LA LK MM MN MO MV MY NP NZ PG PH PK SG TH TW VN'.split()),
+    'mena': frozenset('AE BH DZ EG IL IQ JO KW LB LY MA OM PS QA SA TN YE'.split()),
+    'africa': frozenset('AO BW CI CM ET GH KE MU MZ NA NG RW SN TZ UG ZA ZM ZW'.split()),
+    'cis': frozenset('AM AZ BY GE KG KZ RU TJ TM UZ'.split()),
+}
+_SOURCE_REGION = {code: region for region, codes in SOURCE_REGION_COUNTRIES.items() for code in codes}
+# Extra source regions whose postings may still include a destination country.
+_ALSO_COVERING = {'GB': {'eu'}, 'GG': {'eu'}, 'IM': {'eu'}, 'JE': {'eu'}}
+
+
+def outside_destinations(job, setup: WorkLocations) -> bool:
+    """True only when source tags name places and none of them can cover a destination.
+
+    Source geography is never proof of eligibility, so this is a conservative signal for
+    skipping automatic AI review: untagged postings, worldwide tags, any destination
+    country, any source region containing a destination and any unrecognized region tag
+    keep the posting, and a destination country with no known source region disables
+    the check entirely.
+    """
+    countries = {code.upper() for code in _parse_list(job.get('countries'))}
+    regions = {region.casefold() for region in _parse_list(job.get('regions'))} - {'none'}
+    if not countries and not regions or 'global' in regions:
+        return False
+    wanted = {destination.country for destination in setup.destinations}
+    if countries & wanted:
+        return False
+    covering = {_SOURCE_REGION.get(code) for code in wanted}
+    if None in covering:
+        return False
+    if regions - SOURCE_REGION_COUNTRIES.keys():
+        return False  # An unrecognized region tag could cover a destination.
+    covering |= {region for code in wanted for region in _ALSO_COVERING.get(code, ())}
+    return not regions & covering

@@ -7,10 +7,12 @@ from datetime import UTC, datetime
 from job_radar.platform.evaluation import rule_assessment, key_builder
 from job_radar.platform.models import Assessment, assessment_complete, fingerprint, score
 from job_radar.platform.job_states import review_stop_reason
+from job_radar.platform.locations import outside_destinations
 from job_radar.platform import discovery, attempts
 from job_radar.platform.workspace import resolve_evaluation
 
 QUEUE_REASONS = {"billing_uncertain": "AI cost unconfirmed · confirm retry on the vacancy", "attempt_limit": "Needs attention · automatic AI attempts exhausted; confirm retry on the vacancy", "retry_cooldown": "AI retry cooldown · see the vacancy for its next eligible time", "age_limit": "Beyond your automatic age limit", "source_closed": "Source reports this vacancy closed",
+                 "outside_destinations": "Source location tags list only places outside your destinations",
                  "ignore": "Ignored by you", "applied": "Already applied", "want_to_apply": "Want to Apply · your decision is saved",
                  "dismissed": "Dismissed by you", "snoozed": "Snoozed by you"}  # Old run snapshots only.
 
@@ -41,6 +43,8 @@ def queue_metadata(job, settings, at=None, explicit=False):
             reason = "source_closed"
         elif age is not None and age > settings.queue_max_age_days:
             reason = "age_limit"
+        elif settings.location_prefilter and outside_destinations(job, settings.location_setup):
+            reason = "outside_destinations"
     return {"age_days": age, "age_basis": basis if dated else "unknown", "deferred": reason,
             "lane": "fresh" if age is not None and age <= settings.queue_fresh_days else "backlog"}
 

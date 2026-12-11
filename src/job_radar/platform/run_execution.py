@@ -38,6 +38,13 @@ def estimate_work(store, user_id, settings, *, baselines=None, refresh_scope=Non
             "monthly_remaining": round(max(0, settings.monthly_budget-store.spending(user_id)), 4)}
 
 
+def run_settings(settings_json):
+    """Load a run's frozen settings; runs queued before the location prefilter keep it off."""
+    frozen = json.loads(settings_json)
+    frozen.setdefault("location_prefilter", False)
+    return Settings.model_validate_json(json.dumps(frozen))
+
+
 def execute_run(store, vault, run, client=None, telegram_client=None):
     if run['mode'] == 'suggest_searches':
         from job_radar.platform.search_suggestions import execute
@@ -48,7 +55,7 @@ def execute_run(store, vault, run, client=None, telegram_client=None):
             store.db.execute("UPDATE app_runs SET status='cancelled',ended_at=?,error=? WHERE id=? AND user_id=?",
                              (now(), "This run mode has been retired; no request was made.", run_id, user_id))
         return "cancelled"
-    settings = Settings.model_validate_json(run["settings_json"])
+    settings = run_settings(run["settings_json"])
     progress = {"collected": 0, "new": 0, "updated": 0, "evaluated": 0, "cached": 0, "excluded": 0, "pending": 0, "deferred": 0, "failed": 0,
                 "recovered": 0, "recovery_attempts": 0, "execution_outcome": "running"}
     from job_radar.platform.deadlines import RUN_SECONDS, COLLECTION_SECONDS
