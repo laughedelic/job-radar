@@ -438,3 +438,20 @@ def test_collection_sweep_is_a_collect_only_run_and_never_saved_on_the_account(p
         run=store.enqueue(alice,'collect',sweep=True)
         frozen=Settings.model_validate_json(store.db.execute('SELECT settings_json FROM app_runs WHERE id=?',(run,)).fetchone()[0])
         assert frozen.collection_sweep and not store.settings(alice).collection_sweep
+
+
+@pytest.mark.parametrize('sweep',[False,True])
+def test_collection_sweep_bypasses_the_shared_source_cache(platform,monkeypatch,sweep):
+    db,key,alice,bob=platform
+    from job_radar.platform import run_execution
+    seen=[]
+    class Source:
+        def __init__(self,**kwargs):seen.append(kwargs['use_cache'])
+        def __enter__(self):return self
+        def __exit__(self,*exc):return False
+    monkeypatch.setattr(run_execution,'FreehireClient',Source)
+    monkeypatch.setattr(discovery,'collect',lambda *args,**kwargs:[])
+    with Store(db) as store:
+        store.enqueue(alice,'collect',sweep=sweep)
+        execute_run(store,Vault(key),store.claim())
+    assert seen==[not sweep]  # a sweep re-reads deep pages fresh instead of reusing cached ones
