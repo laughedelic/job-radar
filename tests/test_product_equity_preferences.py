@@ -1,7 +1,6 @@
 """Soft product review, evidence-backed equity scoring and private section controls."""
 import json
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,6 +16,7 @@ from job_radar.platform.telegram import digest_messages
 from job_radar.storage.repository import now
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in
+from anthropic_fakes import SCREENING_MODEL, client as fake_client, envelope, is_screening, message
 
 
 def settings_for_test(**updates):
@@ -132,24 +132,24 @@ def test_product_anti_interest_reaches_both_stages_with_optional_cited_caution(p
     def request(kind,payload):
         captured[kind]=payload
         if kind=='jev':
-            return {'answers':{'technical_fit':{'score':1.6,'confidence':.9},'technical_fit__evidence':{'choice':'p1','confidence':.9},
-                '__product_caution':{'choice':'yes','confidence':.9},'__product_caution__evidence':{'choice':'p1','confidence':.9}}}
-        return {'choices':[{'finish_reason':'stop','message':{'content':assessment(product_caution=BenefitFlag(value='yes',confidence=.9,evidence=['p1'],reason='The posting describes advertising software.')).model_dump_json()}}]}
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(lambda request:pytest.fail('No external requests'))) as client:
+            return envelope({'answers':{'technical_fit':{'score':1.6,'confidence':.9},'technical_fit__evidence':{'choice':'p1','confidence':.9},
+                '__product_caution':{'choice':'yes','confidence':.9},'__product_caution__evidence':{'choice':'p1','confidence':.9}}})
+        return envelope(assessment(product_caution=BenefitFlag(value='yes',confidence=.9,evidence=['p1'],reason='The posting describes advertising software.')).model_dump_json())
+    with Store(db) as store,fake_client(lambda request:pytest.fail('No external requests')) as client:
         run=store.enqueue(alice,'evaluate')
         evaluator=Evaluator(store,Vault(key),alice,run,settings,client);evaluator.request=request
         job=dict(store.db.execute('SELECT * FROM jobs').fetchone())|{'description':'Build advertising software.'}
         result=getattr(evaluator,stage)(context(job,settings))
         payload=captured[stage]
-        state=payload['state'] if stage=='jev' else json.loads(payload['messages'][-1]['content'])['state']
+        state=json.loads(payload['messages'][-1]['content'])['state']
         assert state['candidate']['product_anti_interests']=='Advertising technology'
-        assert 'never an unmet requirement' in state['instructions']
+        assert 'never an unmet requirement' in payload['system']
         assert result.product_caution.value=='yes' and result.product_caution.evidence[0].startswith('[p1]')
         assert score(result.model_dump(),settings)['status']=='review'
         settings.product_anti_interests=''
         captured.clear();getattr(evaluator,stage)(context(job,settings))
-        if stage=='jev':assert '__product_caution' not in captured[stage]['questions']
-        else:assert 'product_caution' not in captured[stage]['response_format']['json_schema']['schema']['properties']
+        if stage=='jev':assert '__product_caution' not in json.loads(captured[stage]['messages'][-1]['content'])['questions']
+        else:assert 'product_caution' not in captured[stage]['output_config']['format']['schema']['properties']
         assert not store.db.execute('SELECT 1 FROM usage_ledger').fetchone()
 
 
@@ -158,20 +158,19 @@ def test_product_review_does_not_skip_the_brief_and_is_visible_in_all_result_cha
     settings=settings_for_test(product_anti_interests='Adtech',screening='jev',summaries=True,auto_reject=True)
     calls=[]
     def respond(request):
-        body=json.loads(request.content)
-        if 'questions' in body:
+        if is_screening(request):
             calls.append('jev')
-            return httpx.Response(200,json={'answers':{'technical_fit':{'score':1.6,'confidence':.9},'technical_fit__evidence':{'choice':'p1','confidence':.9},
-                '__product_caution':{'choice':'yes','confidence':.9},'__product_caution__evidence':{'choice':'p1','confidence':.9}},
-                'usage':{'input_tokens':100,'output_tokens':50,'cost':.0001}})
+            return message({'answers':{'technical_fit':{'score':1.6,'confidence':.9},'technical_fit__evidence':{'choice':'p1','confidence':.9},
+                '__product_caution':{'choice':'yes','confidence':.9},'__product_caution__evidence':{'choice':'p1','confidence':.9}}},
+                model=SCREENING_MODEL,input_tokens=100,output_tokens=50)
         calls.append('text')
         result=assessment(summary='The posting describes advertising auction software.',product_caution=BenefitFlag(value='yes',confidence=.9,evidence=['p1'],reason='Advertising auctions overlap your anti-interests.'))
-        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':result.model_dump_json()}}], 'usage':{'prompt_tokens':100,'completion_tokens':50,'cost':.0001}})
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        return message(result.model_dump_json(),input_tokens=100,output_tokens=50)
+    with Store(db) as store,fake_client(respond) as client:
         with store.db:store.db.execute('UPDATE jobs SET description=?',('Build advertising auction software.',))
         settings.cv_context=store.settings(alice).cv_context
         settings.target_roles=store.settings(alice).target_roles
-        store.save_settings(alice,settings);store.save_secret(alice,'openrouter','synthetic-only',Vault(key))
+        store.save_settings(alice,settings);store.save_secret(alice,'anthropic','synthetic-only',Vault(key))
         run=store.enqueue(alice,'evaluate');claimed=store.claim()
         assert execute_run(store,Vault(key),claimed,client=client)=='complete'
         assert calls==['jev','text']

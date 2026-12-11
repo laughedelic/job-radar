@@ -10,7 +10,7 @@ def prepare(platform, **changes):
     with Store(db) as store:
         settings = store.settings(alice).model_copy(update=changes)
         store.save_settings(alice, settings)
-        store.save_secret(alice, 'openrouter', 'fake-openrouter-only', vault)
+        store.save_secret(alice, 'anthropic', 'fake-anthropic-only-key', vault)
         company = dict(store.db.execute('SELECT * FROM companies').fetchone())
     return db, vault, alice, bob, company
 

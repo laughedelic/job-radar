@@ -142,19 +142,19 @@ def test_runs_queue_stuck_and_auth_mail_degraded_false_positive_guards(tmp_path)
         maintenance.end_drain(store)
         assert "auth_mail_degraded" in diagnostics.detect_alerts(store.db, now_ts=t0)
 
-        # 4. Systemic openrouter_rate and stale web heartbeat are detected.
+        # 4. Systemic anthropic_rate and stale web heartbeat are detected.
         with store.transaction():
             store.db.execute(
                 "INSERT INTO app_runs (id,user_id,mode,status,settings_json,created_at,progress_json) VALUES "
                 "('or1',?,'evaluate','partial','{}',?,?), ('or2',?,'evaluate','partial','{}',?,?)",
-                (u1, recent_iso, json.dumps({"failure_code": "openrouter_rate"}), u2, recent_iso, json.dumps({"failure_code": "openrouter_rate"})),
+                (u1, recent_iso, json.dumps({"failure_code": "anthropic_rate"}), u2, recent_iso, json.dumps({"failure_code": "anthropic_rate"})),
             )
             store.db.execute(
                 "INSERT INTO service_heartbeats (service,status,heartbeat,meta_json) VALUES ('web','ok',?,'{}')",
                 (t0 - 300,),
             )
         firing = diagnostics.detect_alerts(store.db, now_ts=t0)
-        assert "systemic_openrouter_rate" in firing
+        assert "systemic_anthropic_rate" in firing
         assert "web_heartbeat_stale" in firing
 
 

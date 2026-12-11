@@ -14,12 +14,12 @@ from test_run_failure_alerts import setup, fail_run
 @pytest.mark.parametrize('width,javascript',[(320,False),(1440,True)])
 def test_completed_assessment_issues_and_backlog_are_readable(browser_factory,platform,payload,width,javascript):
     import json
-    import httpx
     from playwright.sync_api import expect
+    from anthropic_fakes import client as fake_client
     from job_radar.platform.security import Vault
     from test_failure_isolation import prepare,perform,malformed
     db,key,owner,_=platform
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(lambda r:malformed(r,'schema'))) as client:
+    with Store(db) as store,fake_client(lambda r:malformed(r,'schema')) as client:
         prepare(store,Vault(key),owner,payload,count=1)
         _,run,_,_=perform(store,Vault(key),owner,client)
         with store.transaction():
@@ -61,14 +61,13 @@ def test_completed_assessment_issues_and_backlog_are_readable(browser_factory,pl
         expect(page.get_by_role('button',name='Retry evaluation')).to_be_visible()
         # An invalid optional field retains the core assessment and has a
         # visible notice in both native and enhanced navigation.
-        from test_openrouter import reply
+        from anthropic_fakes import content, replace_content, reply
         def optional_failure(request):
-            data=reply(request).json()
-            body=json.loads(data['choices'][0]['message']['content'])
+            response=reply(request)
+            body=content(response)
             body['bonus']={'value':'maybe','reason':'private-optional-body'}
-            data['choices'][0]['message']['content']=json.dumps(body)
-            return httpx.Response(200,json=data)
-        with Store(db) as store,httpx.Client(transport=httpx.MockTransport(optional_failure)) as client:
+            return replace_content(response,body)
+        with Store(db) as store,fake_client(optional_failure) as client:
             settings=store.settings(owner);settings.filtering_notes='Fresh synthetic component context'
             store.save_settings(owner,settings)
             _,component_run,progress,results=perform(store,Vault(key),owner,client)
@@ -93,7 +92,7 @@ def test_credential_guidance_and_failed_run_notice(browser_factory, browser_arti
     output=browser_artifacts;output.mkdir(exist_ok=True)
     with Store(db) as store:
         setup(store,key,alice)
-        identity,_,_=fail_run(store,key,alice,status=401,body={'error':{'message':'API key expired'}})
+        identity,_,_=fail_run(store,key,alice,status=401)
     with dashboard_server(platform) as origin:
         browser=browser_factory("chromium")
         page=browser.new_page(viewport={'width':width,'height':1000},java_script_enabled=javascript)
@@ -104,7 +103,7 @@ def test_credential_guidance_and_failed_run_notice(browser_factory, browser_arti
         with page.expect_event('load'):page.get_by_role('button',name='Sign in',exact=True).click()
         page.goto(origin+'/overview')
         notice=page.locator('section[aria-labelledby="run-failure-heading"]')
-        expect(notice).to_contain_text('API key has expired')
+        expect(notice).to_contain_text('did not accept your API key')
         expect(notice.get_by_role('link',name='Review run',exact=False)).to_have_attribute('href','/runs/'+identity)
         assert notice.evaluate("e=>getComputedStyle(e).borderInlineStartColor") == 'rgb(255, 77, 90)'
         for size in ['100%','200%']:
@@ -113,16 +112,16 @@ def test_credential_guidance_and_failed_run_notice(browser_factory, browser_arti
         page.evaluate('document.documentElement.style.fontSize="100%"')
         page.screenshot(path=str(output/f'overview-{width}.png'),full_page=True)
         page.goto(origin+'/connections?section=keys')
-        expect(page.get_by_text('Key expired',exact=True)).to_be_visible()
-        link=page.get_by_role('link',name='separate OpenRouter API key',exact=True)
-        expect(link).to_have_attribute('href','https://openrouter.ai/settings/keys')
-        expect(page.get_by_text('small spending limit',exact=False)).to_be_visible()
+        expect(page.get_by_text('Key not accepted',exact=True)).to_be_visible()
+        link=page.get_by_role('link',name='separate Claude API key',exact=True)
+        expect(link).to_have_attribute('href','https://platform.claude.com/settings/keys')
+        expect(page.get_by_text('monthly spend limit',exact=False)).to_be_visible()
         for size in ['100%','200%']:
             page.evaluate('(s)=>document.documentElement.style.fontSize=s',size)
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         page.evaluate('document.documentElement.style.fontSize="100%"')
         page.screenshot(path=str(output/f'connections-{width}.png'),full_page=True)
         page.goto(origin+'/runs/'+identity)
-        expect(page.locator('[data-live=run-summary] .run-error')).to_contain_text('Your OpenRouter API key has expired.')
+        expect(page.locator('[data-live=run-summary] .run-error')).to_contain_text('Anthropic did not accept your API key.')
         expect(page.locator('[data-live=run-summary] .tag').first).to_have_text('Stopped early')
         assert 'failure_code:' not in page.locator('main').inner_text()

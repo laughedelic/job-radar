@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,6 +20,7 @@ from job_radar.platform.results import save_evaluation
 from job_radar.platform.store import Store
 from job_radar.web.app import create_app
 from settings_helpers import saved_searches
+from anthropic_fakes import TEXT_USAGE, client as fake_client, is_screening, kind, message
 
 PASSWORD = "a-long-test-password-only"
 
@@ -76,10 +78,11 @@ def sign_in(client, email="alice@example.test"):
 
 
 def fake_text(request):
-    assert request.url.host == "openrouter.ai"
-    payload = json.loads(request.content)
-    prompt = json.loads(payload["messages"][-1]["content"])
-    summary_only = "findings" not in payload["response_format"]["json_schema"]["schema"]["properties"]
+    """A complete text assessment, or brief, for the requested schema."""
+    assert request.url.host == "api.anthropic.com"
+    body = json.loads(request.content)
+    prompt = json.loads(body["messages"][-1]["content"])
+    summary_only = "findings" not in body["output_config"]["format"]["schema"]["properties"]
     result = {"summary": "Build backend services and own distributed systems.", "concerns": ["Confirm compensation"], "questions": ["What is the on-call rotation?"]}
     if not summary_only:
         findings = []
@@ -87,7 +90,7 @@ def fake_text(request):
             value = "met" if c["kind"] == "requirement" else 8 if c["kind"] == "rating" else c["options"][0]
             findings.append({"criterion_id": c["id"], "value": value, "confidence": .99, "evidence": ["p1"], "reason": "Supported by supplied posting."})
         result["findings"] = findings
-    return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result)}}], "usage": {"prompt_tokens": 1000, "completion_tokens": 350, "completion_tokens_details": {"reasoning_tokens": 50}, "cost": .0002}})
+    return message(result, model=body["model"], **TEXT_USAGE)
 
 
 def run_job(store, vault, user, client=None, *, refresh_scope=None):
@@ -133,19 +136,19 @@ def test_credentials_are_write_only_and_tenant_bound(platform):
     with TestClient(create_app(db, key)) as client:
         csrf = sign_in(client)
         value = "not-a-real-api-credential"
-        response = client.post("/connections/credentials/openrouter", data={"csrf": csrf, "token": value, "user_id": bob})
+        response = client.post("/connections/credentials/anthropic", data={"csrf": csrf, "token": value, "user_id": bob})
         assert value not in response.text
         with Store(db) as store:
             row = store.db.execute("SELECT * FROM user_secrets").fetchone()
             assert row["user_id"] == alice and value not in row["ciphertext"]
-            assert store.secret(alice, "openrouter", client.app.state.vault) == value
-            assert store.secret(bob, "openrouter", client.app.state.vault) is None
+            assert store.secret(alice, "anthropic", client.app.state.vault) == value
+            assert store.secret(bob, "anthropic", client.app.state.vault) is None
             with pytest.raises(ValueError):
-                client.app.state.vault.decrypt(bob, "openrouter", row["ciphertext"])
-        client.post("/connections/credentials/openrouter", data={"csrf": csrf, "token": ""})
+                client.app.state.vault.decrypt(bob, "anthropic", row["ciphertext"])
+        client.post("/connections/credentials/anthropic", data={"csrf": csrf, "token": ""})
         with Store(db) as store:
-            assert store.secret(alice, "openrouter", client.app.state.vault) == value
-        client.post("/connections/credentials/openrouter", data={"csrf": csrf, "action": "delete"})
+            assert store.secret(alice, "anthropic", client.app.state.vault) == value
+        client.post("/connections/credentials/anthropic", data={"csrf": csrf, "action": "delete"})
         with Store(db) as store:
             assert store.secret_status(alice) == {}
 
@@ -240,11 +243,11 @@ def test_text_evaluation_cache_and_feedback_survive(platform):
     def transport(request):
         calls.append(request)
         return fake_text(request)
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(transport)) as client:
+    with Store(db) as store, fake_client(transport) as client:
         settings = store.settings(alice)
         settings.screening = "llm"
         store.save_settings(alice, settings)
-        store.save_secret(alice, "openrouter", "fake-key", vault)
+        store.save_secret(alice, "anthropic", "fake-key", vault)
         assert run_job(store, vault, alice, client)[0] == "complete"
         assert len(calls) == 1
         first = inbox(store, alice)[0]
@@ -278,10 +281,10 @@ def test_no_network_when_budget_exhausted(platform):
         settings = store.settings(alice)
         settings.run_budget = 0
         store.save_settings(alice, settings)
-        store.save_secret(alice, "openrouter", "fake-key", vault)
+        store.save_secret(alice, "anthropic", "fake-key", vault)
         def forbidden(request):
             raise AssertionError("Budget must be checked before network")
-        with httpx.Client(transport=httpx.MockTransport(forbidden)) as client:
+        with fake_client(forbidden) as client:
             status, run = run_job(store, vault, alice, client)
         assert status == "partial" and inbox(store, alice)[0]["pending"]
         assert store.db.execute("SELECT COUNT(*) FROM usage_ledger").fetchone()[0] == 0
@@ -292,14 +295,14 @@ def test_uncertain_provider_cost_is_reserved_and_error_sanitized(platform):
     vault = Vault(key)
     secret = "never-echo-this-test-key"
     with Store(db) as store:
-        store.save_secret(alice, "openrouter", secret, vault)
+        store.save_secret(alice, "anthropic", secret, vault)
         def timeout(request):
-            raise httpx.ReadTimeout(secret, request=request)
-        with httpx.Client(transport=httpx.MockTransport(timeout)) as client:
+            raise httpx2.ReadTimeout(secret, request=request)
+        with fake_client(timeout) as client:
             status, run = run_job(store, vault, alice, client)
         assert status == "partial" and store.spending(alice) > 0
         row = store.db.execute("SELECT * FROM app_runs WHERE id=?", (run["id"],)).fetchone()
-        assert secret not in row["error"] and "ReadTimeout" in row["error"]
+        assert secret not in row["error"] and "timeout" in row["error"]
         assert store.db.execute("SELECT status FROM usage_ledger").fetchone()[0] == "uncertain"
 
 
@@ -312,7 +315,7 @@ def test_atomic_budget_reservations(platform):
         run_id = store.enqueue(alice, "evaluate")
     def reserve(_):
         with Store(db) as store:
-            return store.reserve(alice, run_id, "openrouter", .03, settings)
+            return store.reserve(alice, run_id, "anthropic", .03, settings)
     with ThreadPoolExecutor(max_workers=4) as pool:
         result = list(pool.map(reserve, range(8)))
     assert sum(v is not None for v in result) == 3
@@ -322,34 +325,35 @@ def test_jev_then_summary_uses_one_key_and_reuses_screen_after_manual_retry(plat
     db, key, alice, _ = platform
     vault, calls = Vault(key), []
     def response(request):
-        assert request.url.host == "openrouter.ai"
-        assert request.headers["Authorization"] == "Bearer fake-openrouter"
-        calls.append(request.url.path)
-        if request.url.path == "/api/v1/chat/completions":
-            # A later explicit run retries only the summary, not Jev screening.
-            return httpx.Response(503) if len(calls) == 2 else fake_text(request)
+        assert request.url.host == "api.anthropic.com"
+        assert request.headers["Authorization"] == "Bearer fake-anthropic"
+        calls.append(kind(request))
+        if not is_screening(request):
+            # A later explicit run retries only the summary, not the screening pass.
+            return httpx2.Response(503) if len(calls) == 2 else fake_text(request)
         body = json.loads(request.content)
+        questions = json.loads(body["messages"][-1]["content"])["questions"]
         answers = {}
-        for cid, question in body["questions"].items():
+        for cid, question in questions.items():
             if cid.endswith("__evidence"):
                 answers[cid] = {"choice": "p0", "confidence": .99}
             elif question["type"] == "score":
                 answers[cid] = {"score": 1.5, "confidence": .9}
             else:
                 answers[cid] = {"choice": "met" if "met" in question["criteria"] else "o0", "confidence": .99}
-        return httpx.Response(200, json={"answers": answers, "model": body["model"], "usage": {"input_tokens": 1000, "output_tokens": 200}})
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(response)) as client:
+        return message({"answers": answers}, model=body["model"], input_tokens=1000, output_tokens=200)
+    with Store(db) as store, fake_client(response) as client:
         settings = store.settings(alice)
         settings.screening = "jev"
         store.save_settings(alice, settings)
-        store.save_secret(alice, "openrouter", "fake-openrouter", vault)
+        store.save_secret(alice, "anthropic", "fake-anthropic", vault)
         assert run_job(store, vault, alice, client)[0] == "partial"
         assert inbox(store, alice)[0]["assessment"]["stage"] == "screened"
         assert run_job(store, vault, alice, client)[0] == "complete"  # Deferred, no paid replay.
         assert len(calls)==2
         store.enqueue(alice,"evaluate",1,retry_ai=True)
         assert execute_run(store,vault,store.claim(),client=client)=="complete"
-        assert calls == ["/api/v1/systemone", "/api/v1/chat/completions", "/api/v1/chat/completions"]
+        assert calls == ["screening", "text", "text"]
         assert inbox(store, alice)[0]["ranking"]["match"] == 8
 
 
@@ -408,8 +412,8 @@ def test_no_ai_mode_and_missing_key_do_not_reject_jobs(platform):
 def test_master_key_survives_restart_and_refuses_loose_permissions(platform):
     _, key, alice, _ = platform
     first = Vault(key)
-    encrypted = first.encrypt(alice, "openrouter", "fake-key")
-    assert Vault(key).decrypt(alice, "openrouter", encrypted) == "fake-key"
+    encrypted = first.encrypt(alice, "anthropic", "fake-key")
+    assert Vault(key).decrypt(alice, "anthropic", encrypted) == "fake-key"
     key.chmod(0o644)
     with pytest.raises(ValueError, match="permissions"):
         Vault(key)
@@ -419,7 +423,7 @@ def test_master_key_is_not_regenerated_for_existing_secrets(platform):
     db, key, alice, _ = platform
     vault = Vault(key)
     with Store(db) as store:
-        store.save_secret(alice, "openrouter", "fake-key", vault)
+        store.save_secret(alice, "anthropic", "fake-key", vault)
     key.rename(key.with_suffix(".backup"))
     with pytest.raises(ValueError, match="restore"):
         create_app(db, key)
@@ -522,22 +526,22 @@ def test_account_wide_panels_and_connections_saved_credential_ux(platform):
 
         before_keys = client.get("/connections?section=keys").text
         before_notifications = client.get("/connections?section=notifications").text
-        assert 'data-saved-credential="openrouter"' not in before_keys
+        assert 'data-saved-credential="anthropic"' not in before_keys
         assert 'data-saved-credential="telegram"' not in before_notifications
         assert "Save securely" in before_keys
 
         with Store(db) as store:
-            store.save_secret(alice, "openrouter", "sk-secret-openrouter-test", vault)
+            store.save_secret(alice, "anthropic", "sk-secret-anthropic-test", vault)
             store.save_secret(alice, "telegram", "123456:secret-telegram-token", vault)
 
         after_keys = client.get("/connections?section=keys").text
         after_notifications = client.get("/connections?section=notifications").text
-        assert "sk-secret-openrouter-test" not in after_keys
+        assert "sk-secret-anthropic-test" not in after_keys
         assert "123456:secret-telegram-token" not in after_keys
         assert "123456:secret-telegram-token" not in after_notifications
-        assert 'data-saved-credential="openrouter"' in after_keys
+        assert 'data-saved-credential="anthropic"' in after_keys
         assert "API key saved (encrypted)" in after_keys
-        assert "Check OpenRouter key" in after_keys
+        assert "Check Anthropic key" in after_keys
         assert 'class="button danger" name="action" value="delete"' in after_keys
         assert "Remove key" in after_keys
         assert "<summary>Replace API key</summary>" in after_keys

@@ -201,13 +201,13 @@ def message(config,row):
     msg['Message-ID']=f"<approval-{row['user_id']}@{config.sender.rsplit('@',1)[1]}>"
     link=config.origin+'/login'
     msg.set_content('Your Job Radar account has been approved.\n\nSign in: '+link+
-        '\n\nSet your job preferences and add your own OpenRouter API key. Telegram is optional.'
+        '\n\nSet your job preferences and add your own Anthropic API key. Telegram is optional.'
         '\n\nYour workspace and saved keys are private to your account.'
         '\n\nIf you did not register, you can ignore this email.\n'+optout_plain)
     _attach_html(msg,email_shell(
         f'<p style="margin:0 0 8px;font:500 12px/1.4 {EMAIL_MONO};letter-spacing:0.06em;text-transform:uppercase;color:#97c77b">Access approved</p>'
         f'<h1 style="margin:0 0 14px;font:600 26px/1.25 {EMAIL_SANS};letter-spacing:-0.025em;color:#f5f5f5">Your next move starts here.</h1>'
-        f'<p style="margin:0 0 24px;font:400 15px/1.65 {EMAIL_SANS};color:#b8b8b8">Your Job Radar account has been approved. Set your job preferences and add your own OpenRouter API key. Telegram is optional.</p>'
+        f'<p style="margin:0 0 24px;font:400 15px/1.65 {EMAIL_SANS};color:#b8b8b8">Your Job Radar account has been approved. Set your job preferences and add your own Anthropic API key. Telegram is optional.</p>'
         +cta_button(link,'Sign in to Job Radar →')
         +'<div style="padding:14px 16px;background:#1b1b1b;border:1px solid #262626;border-radius:5px;margin:0 0 20px">'
         f'<p style="margin:0;font:400 13px/1.55 {EMAIL_SANS};color:#b8b8b8">Your workspace and saved keys are private to your account.</p></div>'

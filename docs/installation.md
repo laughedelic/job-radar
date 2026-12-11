@@ -83,7 +83,7 @@ ADMIN_ALERT_EMAIL=admin@example.com
 | `ADMIN_HEALTH_DIGEST_UTC_HOUR` | *(blank)* | Optional UTC hour (`0`–`23`) for a daily health summary email. |
 | `FREEHIRE_API_TOKEN` | *(blank)* | Optional standalone CLI token (export in shell; public reads require no key). Dashboard collection reads the optional per-account freehire token from **Connectors → API keys**. |
 
-> **Per-user keys never go in `.env`.** Each user saves their own encrypted OpenRouter API key under **Connectors**; administrators can configure one shared Telegram bot under **Administration → Telegram bot** (or users can add a personal bot under **Connectors → Notifications → Advanced setup**).
+> **Per-user keys never go in `.env`.** Each user saves their own encrypted Anthropic API key under **Connectors**; administrators can configure one shared Telegram bot under **Administration → Telegram bot** (or users can add a personal bot under **Connectors → Notifications → Advanced setup**).
 
 ## Optional integrations
 

@@ -2,9 +2,14 @@ import json
 import sqlite3
 import time
 from job_radar.api.client import FreehireClient, CollectionCancelled, RateLimitedError
-from job_radar.platform.evaluation import BudgetReached, Evaluator, JobAssessmentError, MAX_OUTPUT, ProviderError, RecoveryUnavailable, SystemicRateLimitError, context, screening_key, screening_config, key_builder
+from job_radar.platform.evaluation import BudgetReached, Evaluator, JobAssessmentError, ProviderError, RecoveryUnavailable, SystemicRateLimitError, context, screening_key, screening_config, key_builder
 from job_radar.platform.models import Assessment, Settings, brief_required, score
-from job_radar.platform.providers import OPENROUTER_MODELS
+from job_radar.platform.providers import prices
+
+# Planning estimates use typical answer sizes (including low-effort thinking);
+# every call still reserves its conservative maximum before it is sent.
+TYPICAL_SCREENING_OUTPUT = 1500
+TYPICAL_TEXT_OUTPUT = 3000
 from job_radar.platform.queue import plan_queue, queue_metadata
 from job_radar.platform.job_states import review_stop_reason, ReviewStopped
 from job_radar.platform.compensation import BENEFIT_INSTRUCTIONS
@@ -28,11 +33,14 @@ def estimate_work(store, user_id, settings, *, baselines=None, refresh_scope=Non
         state = context(job, settings)
         size = len(json.dumps(state).encode()) + criteria_size + 16000 + (settings.cv_context.text_bytes if settings.cv_context else 0)
         screened = ((job['id'],screen_key(job)) in inputs.cached if inputs is not None else store.db.execute("SELECT 1 FROM evaluations WHERE user_id=? AND job_id=? AND evaluation_key=?", (user_id, job["id"], screen_key(job))).fetchone()) if settings.screening == "jev" else None
+        # About three bytes per token for mixed-language postings and JSON.
         if settings.screening == "jev" and not item.cached and not screened:
-            estimate += (size + (len(settings.active_criteria())+len(BENEFIT_INSTRUCTIONS))*len(state["passages"])*100) * .042 / 1_000_000
+            tokens = (size + (len(settings.active_criteria())+len(BENEFIT_INSTRUCTIONS))*len(state["passages"])*100) / 3
+            rate = prices(settings.screening_model, tokens)
+            estimate += (tokens * rate[0] + TYPICAL_SCREENING_OUTPUT * rate[1]) / 1_000_000
         if settings.screening == "llm" or settings.summaries:
-            prices = OPENROUTER_MODELS[settings.openrouter_model][1:]
-            estimate += (size * prices[0] + MAX_OUTPUT * prices[1]) / 1_000_000
+            rate = prices(settings.ai_model, size / 3)
+            estimate += (size / 3 * rate[0] + TYPICAL_TEXT_OUTPUT * rate[1]) / 1_000_000
     return {"pending": plan.pending, "deferred": plan.deferred, "planned_jobs": len(plan.selected), "estimated_usd": round(estimate, 4), "run_limit": settings.run_budget,
             "recovery_allowance_usd": round(min(attempts.MAX_RECOVERY_USD, attempts.RECOVERY_BUDGET_SHARE*settings.run_budget),4) if plan.selected and (settings.screening=='llm' or settings.summaries) else 0,
             "monthly_remaining": round(max(0, settings.monthly_budget-store.spending(user_id)), 4)}
@@ -200,12 +208,12 @@ def execute_run(store, vault, run, client=None, telegram_client=None):
                 except SystemicRateLimitError:
                     if progress['evaluated'] == 0 and progress['failed'] == 0 and int(run.get('defer_count') or 0) < rate_limits.MAX_DEFERRALS:
                         raise
-                    failure_code = 'openrouter_rate'
+                    failure_code = 'anthropic_rate'
                     item.queue['recovery_status'] = 'stopped'
-                    record_result(store, user_id, run_id, job, result, settings, pending=True, error=run_alerts.message('openrouter_rate'), queue=item.queue)
-                    failed_items[job['id']] = (item, result, run_alerts.message('openrouter_rate'))
+                    record_result(store, user_id, run_id, job, result, settings, pending=True, error=run_alerts.message('anthropic_rate'), queue=item.queue)
+                    failed_items[job['id']] = (item, result, run_alerts.message('anthropic_rate'))
                     progress['failed'] += 1
-                    status, error = 'partial', run_alerts.message('openrouter_rate')
+                    status, error = 'partial', run_alerts.message('anthropic_rate')
                     progress['stop_reason'] = 'provider'
                     break
                 except (ProviderError, CVError) as exc:
