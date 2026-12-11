@@ -42,6 +42,7 @@ def test_advanced_collection_limit_saves_independently(browser_factory, browser_
         field=page.get_by_label('Base postings fetched per query',exact=True)
         expect(field).to_have_value('10')
         expect(page.get_by_label('Redistribute unused fetch quota to stronger queries',exact=True)).to_be_checked()
+        expect(page.get_by_label('Skip postings tagged only for places outside your destinations',exact=True)).to_be_checked()
         for size in ('100%','200%'):
             page.evaluate('value=>document.documentElement.style.fontSize=value',size)
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,size)

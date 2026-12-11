@@ -140,6 +140,7 @@ def test_collection_limit_is_unified_in_collection_and_queue_and_saves_only_owne
         assert 'Base postings fetched per query' in queue_page
         assert 'Jobs evaluated per run' in queue_page
         assert 'Redistribute unused fetch quota to stronger queries' in queue_page
+        assert 'name="location_prefilter" checked' in queue_page
         assert 'name="collection_limit" min="1" max="100" step="1" required value="10"' in queue_page
         data={'csrf':csrf,'collection_options_present':'1','max_jobs':'45','collection_limit':'24','queue_backlog_percent':'20','run_budget':'99'}
         assert web.post('/connections/queue',data=data|{'csrf':'wrong'}).status_code==403
@@ -149,13 +150,17 @@ def test_collection_limit_is_unified_in_collection_and_queue_and_saves_only_owne
         saved=web.post('/connections/queue',data=data,follow_redirects=False)
         assert saved.status_code==303 and saved.headers['location']=='/evaluation?section=collection&saved=1'
         with Store(db) as store:
-            assert store.settings(alice).model_dump()==original|{'max_jobs':45,'collection_limit':24,'redistribute_collection_quota':False}
+            assert store.settings(alice).model_dump()==original|{'max_jobs':45,'collection_limit':24,'redistribute_collection_quota':False,'location_prefilter':False}
+        assert web.post('/connections/queue',data=data|{'location_prefilter':'on'}).status_code==200
+        with Store(db) as store:
+            assert store.settings(alice).location_prefilter is True and store.settings(alice).redistribute_collection_quota is False
         # The existing AI form no longer sends collection_limit/max_jobs and must retain them.
         assert web.post('/connections/ai',data={'csrf':csrf}).status_code==200
     with Store(db) as store:
         assert store.settings(alice).collection_limit==24
         assert store.settings(alice).max_jobs==45
         assert store.settings(alice).redistribute_collection_quota is False
+        assert store.settings(alice).location_prefilter is True
         assert store.settings(bob).model_dump_json()==other
         assert not store.search_initialized(alice)
         assert not store.db.execute('SELECT 1 FROM app_runs').fetchone()
