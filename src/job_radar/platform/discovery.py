@@ -285,8 +285,9 @@ def role_usefulness(store, user_id, settings):
     return {rkey: _summarize_usefulness(jids, outcomes) for rkey, jids in by_role.items()}
 
 
-# A one-time collection sweep reads up to this many postings per query, newest first.
-SWEEP_LIMIT = 1000
+# A one-time collection sweep reads each query to the end of the source's result window
+# (freehire pages at most 10,000 results), newest first.
+SWEEP_LIMIT = 10000
 
 
 def source_window(settings):

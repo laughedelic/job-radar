@@ -416,17 +416,17 @@ def test_collection_sweep_reads_the_whole_source_window_once_without_ai(platform
     def page(request):
         requests.append(dict(request.url.params))
         limit,offset=int(request.url.params['limit']),int(request.url.params['offset'])
-        return httpx.Response(200,json={'data':[payload|{'public_slug':f'sweep-{i}'} for i in range(offset,min(offset+limit,250))],
-            'meta':{'total':250,'limit':limit,'offset':offset}})
+        return httpx.Response(200,json={'data':[payload|{'public_slug':f'sweep-{i}'} for i in range(offset,min(offset+limit,1150))],
+            'meta':{'total':1150,'limit':limit,'offset':offset}})
     with Store(db) as store,FreehireClient(transport=httpx.MockTransport(page),interval=0) as client:
         routine=discovery.collect(store,client,settings,alice,lambda:False)
         assert sum(r['retrieved'] for r in routine)==3
         assert {r['open_within_days'] for r in requests}=={'365'}  # the source window, not the age limit
         requests.clear()
         swept=discovery.collect(store,client,settings.model_copy(update={'collection_sweep':True}),alice,lambda:False)
-        assert sum(r['retrieved'] for r in swept)==250
-        assert [r['offset'] for r in requests]==['0','100','200'] and {r['limit'] for r in requests}=={'100'}
-        assert store.db.execute("SELECT count(*) FROM user_discoveries d JOIN jobs j ON j.id=d.job_id WHERE d.user_id=? AND j.public_slug LIKE 'sweep-%'",(alice,)).fetchone()[0]==250
+        assert sum(r['retrieved'] for r in swept)==1150  # past any routine limit, to the end of the list
+        assert [r['offset'] for r in requests]==[str(n) for n in range(0,1150,100)] and {r['limit'] for r in requests}=={'100'}
+        assert store.db.execute("SELECT count(*) FROM user_discoveries d JOIN jobs j ON j.id=d.job_id WHERE d.user_id=? AND j.public_slug LIKE 'sweep-%'",(alice,)).fetchone()[0]==1150
         assert discovery.source_window(Settings(queue_max_age_days=45))==45
 
 
