@@ -483,3 +483,27 @@ def test_collection_sweep_keeps_the_routine_cursor_and_resumes_after_an_interrup
         discovery.collect(store,client,sweep,alice,lambda:False)
         assert offsets[0]==40 and offsets[-1]==180  # resumes after the last saved page
         assert cursors(store)==routine  # a finished sweep clears its progress
+
+
+def test_interrupted_multi_query_sweep_skips_finished_queries_until_the_sweep_completes(platform,payload):
+    db,key,alice,bob=platform
+    settings=Settings(searches=[discovery.DiscoverySearch(name='First',query='first'),discovery.DiscoverySearch(name='Second',query='second')],
+                      collection_limit=3,collection_sweep=True)
+    seen=[]
+    def page(request):
+        query,limit,offset=request.url.params['q'],int(request.url.params['limit']),int(request.url.params['offset'])
+        seen.append((query,offset))
+        return httpx.Response(200,json={'data':[payload|{'public_slug':f'{query}-{i}'} for i in range(offset,min(offset+limit,60))],
+            'meta':{'total':60,'limit':limit,'offset':offset}})
+    sweep_rows=lambda store:store.db.execute("SELECT count(*) FROM discovery_cursors WHERE user_id=? AND query_key LIKE 'sweep:%'",(alice,)).fetchone()[0]
+    with Store(db) as store,FreehireClient(transport=httpx.MockTransport(page),interval=0) as client:
+        # The run deadline arrives during the second query, after the first finished.
+        discovery.collect(store,client,settings,alice,lambda:len(seen)>=5)
+        assert [q for q,_ in seen]==['first']*3+['second']*2 and sweep_rows(store)==2
+        seen.clear()
+        discovery.collect(store,client,settings,alice,lambda:False)
+        assert seen==[('second',20),('second',40)]  # the finished first query is not read again
+        assert sweep_rows(store)==0  # a completed sweep clears its progress; the next one starts afresh
+        seen.clear()
+        discovery.collect(store,client,settings,alice,lambda:False)
+        assert [o for q,o in seen if q=='first']==[0,20,40]
