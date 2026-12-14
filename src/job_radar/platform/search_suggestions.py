@@ -234,7 +234,7 @@ def candidate_profile(settings):
 def profile_hash(settings):
     # Locations are compiled separately; location-only edits need no regeneration.
     return fingerprint(candidate_profile(settings) | {
-        'age_days': settings.queue_max_age_days,
+        'age_days': discovery.source_window(settings),
         'preferences': search_preferences.generator_preferences(settings),
         'cv': settings.cv_context.text_hash if settings.cv_context else None,
         'generator_version': 5,
@@ -362,7 +362,7 @@ def present(row, settings, *, initialized=True):
                 'modes': ', '.join(s.work_mode) or 'Any work mode',
                 'employment': ', '.join(search_preferences.EMPLOYMENT.get(t,t) for t in s.employment_types),
                 'languages': ', '.join(search_preferences.LANGUAGES.get(v,v) for v in s.posting_languages),
-                'request': 'GET '+ENDPOINT+'?'+urlencode(discovery.params(s, SimpleNamespace(open_within_days=frozen.queue_max_age_days)) | {'limit': 3, 'offset': 0})}
+                'request': 'GET '+ENDPOINT+'?'+urlencode(discovery.params(s, SimpleNamespace(open_within_days=discovery.source_window(frozen))) | {'limit': 3, 'offset': 0})}
                 for s, q in zip(previews, draft.searches)])
         sampled = [p for p in result['previews'] if 'sample_keys' in p]
         result['sample_unique_total'] = len({key for p in sampled for key in p['sample_keys']}) if sampled else None
@@ -500,7 +500,7 @@ def execute(store, vault, run, *, client=None, source_factory=None):
                 check()
                 store.progress(ident, {'phase': 'Checking source samples', 'queries_checked': index})
                 try:
-                    params = discovery.params(search, SimpleNamespace(open_within_days=settings.queue_max_age_days)) | {'limit': 3, 'offset': 0}
+                    params = discovery.params(search, SimpleNamespace(open_within_days=discovery.source_window(settings))) | {'limit': 3, 'offset': 0}
                     page, raw = source.page(params)
                     sample_keys = {fingerprint(j.public_slug) for j in page.data}
                     sample_items = []

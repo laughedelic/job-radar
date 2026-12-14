@@ -144,9 +144,11 @@ class Store(Repository):
         with self.transaction():
             self.db.execute("DELETE FROM app_settings WHERE key=?", (key,))
 
-    def enqueue(self, user_id: str, mode: str, target_job_id: int | None = None, retry_delivery_id: int | None = None, accept_duplicate: bool = False, retry_ai: bool = False, refresh_scope: str | None = None, priority: int = 0):
+    def enqueue(self, user_id: str, mode: str, target_job_id: int | None = None, retry_delivery_id: int | None = None, accept_duplicate: bool = False, retry_ai: bool = False, refresh_scope: str | None = None, priority: int = 0, sweep: bool = False):
         if mode not in {"evaluate", "collect", "pipeline", "notify"}:
             raise ValueError("Unknown run mode")
+        if sweep and (mode != "collect" or target_job_id is not None):
+            raise ValueError("A collection sweep is a collect-only run")
         if retry_ai and (mode!="evaluate" or target_job_id is None):
             raise ValueError("AI retry confirmation requires a single vacancy")
         if refresh_scope is not None:
@@ -179,7 +181,7 @@ class Store(Repository):
                 raise ValueError("An active run is already queued for your account")
             if retry_delivery_id is not None:
                 self.db.execute("UPDATE deliveries SET status='queued',updated_at=? WHERE id=? AND user_id=?", (now(), retry_delivery_id, user_id))
-            self.db.execute("INSERT INTO app_runs (id,user_id,mode,settings_json,target_job_id,created_at,retry_delivery_id,refresh_scope,priority) VALUES (?,?,?,?,?,?,?,?,?)", (run_id, user_id, mode, self.settings(user_id).model_dump_json(), target_job_id, now(), retry_delivery_id, refresh_scope, int(priority)))
+            self.db.execute("INSERT INTO app_runs (id,user_id,mode,settings_json,target_job_id,created_at,retry_delivery_id,refresh_scope,priority) VALUES (?,?,?,?,?,?,?,?,?)", (run_id, user_id, mode, self.settings(user_id).model_copy(update={"collection_sweep": sweep}).model_dump_json(), target_job_id, now(), retry_delivery_id, refresh_scope, int(priority)))
             if mode == 'pipeline':
                 from .scheduling import record_manual_pipeline
                 record_manual_pipeline(self, user_id)

@@ -13,6 +13,11 @@
 <label>Fresh posting window, days<input type="number" name="queue_fresh_days" min="1" max="365" required value="{{ settings.queue_fresh_days }}"></label>
 </div>
 <p class="small muted">Age limits apply to collection and automatic evaluation (default: 60-day limit, 14-day fresh window). The fresh window prioritizes newer postings and must fit within the age limit.</p>
+<div class="form-grid">
+<label>Count posting age from<select name="queue_age_basis" aria-label="Count posting age from"><option value="posted" {{ 'selected' if settings.queue_age_basis=='posted' else '' }}>Original posting date (default)</option><option value="discovered" {{ 'selected' if settings.queue_age_basis=='discovered' else '' }}>When Job Radar first found it</option></select></label>
+<label>Source search window, days<input type="number" name="source_window_days" min="0" max="365" required value="{{ settings.source_window_days }}"></label>
+</div>
+<p class="small muted">Long-open roles keep their original posting date even when they are still hiring. Count age from discovery to treat such a posting as new when Job Radar first finds it. The source search window controls how far back collection looks by when the source first listed a posting (it returns only still-open postings); 0 uses the age limit. A wider window finds more long-open roles; Collection can sweep it once.</p>
 <label>Search breadth<select name="breadth" aria-label="Search breadth">{% for value,label in [('focused','Focused · target roles'),('balanced','Balanced · closely related roles (default)'),('exploratory','Exploratory · adjacent work')] %}<option value="{{ value }}" {{ 'selected' if collection.breadth==value else '' }}>{{ label }}</option>{% endfor %}</select></label>
 <label>Search notes (optional)<textarea name="search_notes" rows="3" maxlength="2000" placeholder="Additional guidance for query generation">{{ settings.search_notes }}</textarea></label>
 <p class="small muted">Search notes guide the generator. Add job-review guidance as Filtering notes in Your profile.</p>

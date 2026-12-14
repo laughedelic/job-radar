@@ -82,7 +82,7 @@ def execute_run(store, vault, run, client=None, telegram_client=None):
             collection_deadline = min(deadline, time.monotonic()+COLLECTION_SECONDS) if run['mode']=='pipeline' else deadline
             with FreehireClient(interval=rate_limits.FREEHIRE_INTERVAL_SECONDS, token=token, use_environment_token=False,cancelled=cancelled,deadline=collection_deadline,
                                 checkpoint=lambda: store.progress(run_id, progress),
-                                store=store, use_cache=(token is None), rate_limit_provider=rate_limits.FREEHIRE_PROVIDER) as source:
+                                store=store, use_cache=(token is None and not settings.collection_sweep), rate_limit_provider=rate_limits.FREEHIRE_PROVIDER) as source:
                 results = discovery.collect(store,source,settings,user_id,cancelled,run_id=run_id)
             progress.update(collected=sum(r["retrieved"] for r in results), new=sum(r["new"] for r in results), updated=sum(r["updated"] for r in results))
             if cancelled() or any(r['status']=='cancelled' for r in results):raise CollectionCancelled

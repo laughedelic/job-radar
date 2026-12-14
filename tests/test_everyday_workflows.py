@@ -14,6 +14,7 @@ from job_radar.platform import bot, sessions
 from job_radar.platform import connections
 from job_radar.platform.security import Vault, digest
 from job_radar.platform.store import Store
+from job_radar.platform.models import Settings
 from job_radar.storage import repository
 from job_radar.web.app import create_app
 from test_dashboard import platform, sign_in, PASSWORD
@@ -378,3 +379,24 @@ def test_inbox_sort_splits_postings_and_evaluations_and_remembers_last_choice(pl
         reopened = client.get('/?view=all')
         assert 'value="newest_evaluations" selected' in reopened.text
         assert pos(reopened.text, 'Older Posting New Eval') < pos(reopened.text, 'Newer Posting Old Eval') < pos(reopened.text, 'Newest Posting Pending')
+
+
+def test_age_basis_source_window_and_collection_sweep_from_the_dashboard(platform):
+    db,key,alice,_=platform
+    with TestClient(create_app(db,key)) as client:
+        csrf=sign_in(client)
+        page=client.get('/preferences/search').text
+        assert 'name="queue_age_basis"' in page and 'name="source_window_days"' in page
+        response=client.post('/preferences/search',data={'csrf':csrf,'queue_fresh_days':'14','queue_max_age_days':'60',
+                                                          'queue_age_basis':'discovered','source_window_days':'365'})
+        assert response.status_code==200
+        with Store(db) as store:
+            saved=store.settings(alice)
+            assert saved.queue_age_basis=='discovered' and saved.source_window_days==365 and not saved.collection_sweep
+        assert client.post('/preferences/search',data={'csrf':csrf,'queue_age_basis':'updated'}).status_code==400
+        assert 'id="collection-sweep"' in client.get('/evaluation').text and 'window (365 days)' in client.get('/evaluation').text
+        assert client.post('/runs',data={'csrf':csrf,'mode':'evaluate','sweep':'on'}).status_code==400
+        client.post('/runs',data={'csrf':csrf,'mode':'collect','sweep':'on'})
+        with Store(db) as store:
+            run=store.db.execute("SELECT mode,settings_json FROM app_runs WHERE user_id=? ORDER BY created_at DESC LIMIT 1",(alice,)).fetchone()
+            assert run['mode']=='collect' and Settings.model_validate_json(run['settings_json']).collection_sweep

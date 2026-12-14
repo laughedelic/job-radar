@@ -54,7 +54,11 @@ def _allocate_bonus_quota(candidates, pool):
     return alloc
 
 
-def ingest(repo, client, config, profile, search_id=None, discovery_country=None, cancelled=None, owner_id=None, cursor_owner=None, app_run_id=None, *, classify_jobs=True, redistribute=False, segment_quality=None, pending_needed=None, max_per_query=100):
+# Sweep progress marker for a query that finished within the current sweep.
+SWEEP_DONE = 10000
+
+
+def ingest(repo, client, config, profile, search_id=None, discovery_country=None, cancelled=None, owner_id=None, cursor_owner=None, app_run_id=None, *, classify_jobs=True, redistribute=False, segment_quality=None, pending_needed=None, max_per_query=100, sweep=False):
     def check():
         if cancelled and cancelled():raise CollectionCancelled
     selected = [s for s in config.searches if search_id is None or s.id == search_id]
@@ -112,6 +116,15 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                     windows.append(('backfill',max(fresh_quota,next_offset-min(2,back_quota//4)),back_quota))
                 elif not owner:
                     windows = [('newest',0,quota)]  # Preserve legacy CLI paging.
+                sweep_key = 'sweep:'+query_key
+                if sweep:
+                    # One-time sweep: read the whole window from the top, resuming where a sweep
+                    # cut short by its deadline stopped. It never moves the routine cursor.
+                    resume = repo.db.execute('SELECT next_offset FROM discovery_cursors WHERE user_id=? AND query_key=?', (owner,sweep_key)).fetchone() if owner else None
+                    if resume and resume['next_offset']>=SWEEP_DONE:
+                        continue  # Finished earlier in this sweep; keep the deadline for the rest.
+                    start = resume['next_offset'] if resume else 0
+                    windows = [('sweep',start,SWEEP_DONE-start)]  # each query to the source bound, not a budget share
                 detail = {'query':index+1,'cap_reached':False,'next_offset':next_offset,'new':0,'updated':0,'duplicate':0,'retrieved':0,
                     'distinct_retrieved':0,'additional_in_run':0,'overlap_in_run':0,'rejected':0}
                 earlier_queries, query_seen = set(batch_seen), set()
@@ -129,7 +142,7 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                         end = request['offset']+request['limit']
                         exhausted = not page.source_count or end>=min(page.meta.total,10000)
                         if lane=='newest' and next_offset>=min(total,10000):next_offset=refresh_size
-                        if lane=='backfill' or not cursor:
+                        if lane=='backfill' or not cursor and not sweep:
                             next_offset = refresh_size if exhausted else end
                         detail.update(total=page.meta.total,cap_reached=page.meta.total>quota,
                                       query_bound_reached=page.meta.total>10000,next_offset=next_offset)
@@ -147,7 +160,11 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                                 page_counts['retrieved'] += 1
                             repo.db.execute('INSERT INTO ingestion_pages (run_id,params_json,meta_json,record_count,fetched_at) VALUES (?,?,?,?,?)',
                                             (run_id, json.dumps(request), json.dumps(raw['meta']), page.source_count, now()))
-                            if owner:
+                            if owner and sweep:
+                                repo.db.execute('''INSERT INTO discovery_cursors VALUES (?,?,?,0,?)
+                                    ON CONFLICT(user_id,query_key) DO UPDATE SET next_offset=excluded.next_offset,updated_at=excluded.updated_at''',
+                                    (owner,sweep_key,SWEEP_DONE if exhausted or end>=SWEEP_DONE else end,now()))
+                            elif owner:
                                 repo.db.execute('''INSERT INTO discovery_cursors VALUES (?,?,?,?,?)
                                     ON CONFLICT(user_id,query_key) DO UPDATE SET next_offset=excluded.next_offset,turn=excluded.turn,updated_at=excluded.updated_at''',
                                     (owner,query_key,min(10000,next_offset),turn+1,now()))
@@ -359,4 +376,15 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                         st['summary'].update(api_requests=st['requests'], **st['counts'])
                     if stop_pass2:
                         break
+    if sweep and (cursor_owner or owner_id):
+        _finish_sweep(repo, cursor_owner or owner_id, selected, config, discovery_country or profile.country)
     return summaries
+
+
+def _finish_sweep(repo, owner, searches, config, country):
+    """Clear sweep progress once every query has finished, so the next sweep starts afresh."""
+    keys = ['sweep:'+fingerprint(build_params(search, config, query, country=country)) for search in searches for query in search.queries]
+    marks = dict(repo.db.execute("SELECT query_key,next_offset FROM discovery_cursors WHERE user_id=? AND query_key LIKE 'sweep:%'", (owner,)).fetchall())
+    if all(marks.get(key, 0)>=SWEEP_DONE for key in keys):
+        with repo.transaction():
+            repo.db.execute("DELETE FROM discovery_cursors WHERE user_id=? AND query_key LIKE 'sweep:%'", (owner,))
