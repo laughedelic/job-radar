@@ -124,7 +124,7 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                     if resume and resume['next_offset']>=SWEEP_DONE:
                         continue  # Finished earlier in this sweep; keep the deadline for the rest.
                     start = resume['next_offset'] if resume else 0
-                    windows = [('sweep',start,quota-start)]
+                    windows = [('sweep',start,SWEEP_DONE-start)]  # each query to the source bound, not a budget share
                 detail = {'query':index+1,'cap_reached':False,'next_offset':next_offset,'new':0,'updated':0,'duplicate':0,'retrieved':0,
                     'distinct_retrieved':0,'additional_in_run':0,'overlap_in_run':0,'rejected':0}
                 earlier_queries, query_seen = set(batch_seen), set()
@@ -163,7 +163,7 @@ def ingest(repo, client, config, profile, search_id=None, discovery_country=None
                             if owner and sweep:
                                 repo.db.execute('''INSERT INTO discovery_cursors VALUES (?,?,?,0,?)
                                     ON CONFLICT(user_id,query_key) DO UPDATE SET next_offset=excluded.next_offset,updated_at=excluded.updated_at''',
-                                    (owner,sweep_key,SWEEP_DONE if exhausted or end>=quota else end,now()))
+                                    (owner,sweep_key,SWEEP_DONE if exhausted or end>=SWEEP_DONE else end,now()))
                             elif owner:
                                 repo.db.execute('''INSERT INTO discovery_cursors VALUES (?,?,?,?,?)
                                     ON CONFLICT(user_id,query_key) DO UPDATE SET next_offset=excluded.next_offset,turn=excluded.turn,updated_at=excluded.updated_at''',

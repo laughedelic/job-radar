@@ -507,3 +507,21 @@ def test_interrupted_multi_query_sweep_skips_finished_queries_until_the_sweep_co
         seen.clear()
         discovery.collect(store,client,settings,alice,lambda:False)
         assert [o for q,o in seen if q=='first']==[0,20,40]
+
+
+def test_sweep_reads_every_legacy_query_alternative_to_the_end(platform,payload):
+    db,key,alice,bob=platform
+    from job_radar.config import Profile,Search,SearchConfig
+    from job_radar.ingestion.pipeline import ingest
+    config=SearchConfig(searches=[Search(id='S01',name='Legacy',geography='eu_remote',seniority='senior',category=['backend'],
+                                         queries=['first','second'],max_records=60)])  # a 30-posting share each
+    seen=[]
+    def page(request):
+        query,limit,offset=request.url.params['q'],int(request.url.params['limit']),int(request.url.params['offset'])
+        seen.append(query)
+        return httpx.Response(200,json={'data':[payload|{'public_slug':f'{query}-{i}'} for i in range(offset,min(offset+limit,70))],
+            'meta':{'total':70,'limit':limit,'offset':offset}})
+    with Store(db) as store,FreehireClient(transport=httpx.MockTransport(page),interval=0) as client:
+        results=ingest(store,client,config,Profile(),owner_id=alice,cursor_owner=alice,classify_jobs=False,sweep=True)
+        assert results[0]['retrieved']==140 and seen.count('first')==seen.count('second')==4
+        assert store.db.execute("SELECT count(*) FROM discovery_cursors WHERE user_id=? AND query_key LIKE 'sweep:%'",(alice,)).fetchone()[0]==0
