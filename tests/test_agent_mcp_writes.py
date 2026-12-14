@@ -144,7 +144,7 @@ def test_runs_need_confirmation_and_respect_admission_rules(workspace):  # noqa:
     assert error(db, ALICE, 'start_run', {'mode': 'evaluate', 'job_id': hidden_id, 'confirm_ai_spend': True}) == 'Position not found.'
     assert runs(alice) == []
     queued = ok(db, ALICE, 'start_run', {'mode': 'collect'})
-    assert queued['status'] == 'queued' and queued['mode'] == 'collect' and queued['run_budget_usd'] == .5
+    assert queued['status'] == 'queued' and queued['mode'] == 'collect' and queued['run_budget_usd'] == 2
     assert runs(alice) == [('collect', None, 'queued')]
     assert error(db, ALICE, 'start_run', {'mode': 'pipeline', 'confirm_ai_spend': True}) == 'A run is already active; check get_usage for its progress.'
     assert ok(db, ALICE, 'get_usage', {})['recent_runs'][0]['id'] == queued['run_id']

@@ -69,7 +69,7 @@ def test_checklist_follows_real_profile_search_key_and_budget_and_disappears(emp
     with TestClient(create_app(db, key)) as client:
         csrf = sign_in(client)
         html = client.get('/overview').text
-        for ident in ('cv', 'target-role', 'search-plan', 'openrouter', 'notifications', 'schedule'):
+        for ident in ('cv', 'target-role', 'search-plan', 'anthropic', 'notifications', 'schedule'):
             assert not checked(html, ident)
         for ident in ('location', 'criteria', 'weights'):
             assert checked(html, ident)
@@ -80,7 +80,7 @@ def test_checklist_follows_real_profile_search_key_and_budget_and_disappears(emp
         client.post('/preferences/target-role', data={'csrf': csrf, 'target_roles': 'Backend engineer'})
         with Store(db) as store:
             cv.replace(store, Vault(key), alice, 'none', 'cv.pdf', b'private synthetic document', 'Python developer.')
-            store.save_secret(alice, 'openrouter', 'synthetic-owner-key', Vault(key))
+            store.save_secret(alice, 'anthropic', 'synthetic-owner-key', Vault(key))
         assert client.post('/connections/schedule', data={'csrf': csrf, 'schedule_editor':'2', 'mode':'manual'}).status_code == 200
         client.post('/searches', data={'csrf': csrf, 'action': 'save', 'count': '1',
             '0_name': 'Backend', '0_query': 'backend'})
@@ -103,7 +103,7 @@ def test_checklist_follows_real_profile_search_key_and_budget_and_disappears(emp
         assert 'overview-configuration-heading' not in client.get('/overview').text
         sign_in(client, 'bob@example.test')
         html = client.get('/overview').text
-        assert not checked(html, 'cv') and not checked(html, 'openrouter')
+        assert not checked(html, 'cv') and not checked(html, 'anthropic')
         assert 'synthetic-owner-key' not in html and 'Python developer.' not in html
 
 
@@ -140,17 +140,17 @@ def test_only_enabled_integrations_need_configuration_and_paused_search_is_confi
 def test_key_failures_are_revision_bound_and_budget_counts_held_reservations(platform):
     db, key, alice, _ = platform
     with Store(db) as store:
-        store.save_secret(alice, 'openrouter', 'synthetic-first-key', Vault(key))
-        revision = store.secret_status(alice)['openrouter']
+        store.save_secret(alice, 'anthropic', 'synthetic-first-key', Vault(key))
+        revision = store.secret_status(alice)['anthropic']
         with store.db:
-            store.db.execute("INSERT INTO connection_checks(user_id,kind,status,checked_at,secret_updated_at) VALUES (?,'openrouter','invalid','now',?)", (alice, revision))
+            store.db.execute("INSERT INTO connection_checks(user_id,kind,status,checked_at,secret_updated_at) VALUES (?,'anthropic','invalid','now',?)", (alice, revision))
     with TestClient(create_app(db, key)) as client:
         csrf = sign_in(client)
         client.post('/connections/schedule', data={'csrf':csrf, 'schedule_editor':'2', 'mode':'manual'})
-        assert not checked(client.get('/overview').text, 'openrouter')
+        assert not checked(client.get('/overview').text, 'anthropic')
         with Store(db) as store:
-            store.save_secret(alice, 'openrouter', 'synthetic-replacement-key', Vault(key))
-            assert store.secret_status(alice)['openrouter'] != revision
+            store.save_secret(alice, 'anthropic', 'synthetic-replacement-key', Vault(key))
+            assert store.secret_status(alice)['anthropic'] != revision
         assert 'overview-configuration-heading' not in client.get('/overview').text
         with Store(db) as store:
             settings = store.settings(alice)

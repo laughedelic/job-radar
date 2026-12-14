@@ -20,7 +20,7 @@ def test_processed_includes_private_attempts_feedback_and_run_activity_but_not_c
         store.db.commit()
         settings=store.settings(alice)
         run=store.enqueue(alice,'evaluate')
-        assert store.reserve(alice,run,'openrouter',.001,settings,attempt=(ids['attempt-only'],'text','synthetic-semantic-key'))
+        assert store.reserve(alice,run,'anthropic',.001,settings,attempt=(ids['attempt-only'],'text','synthetic-semantic-key'))
         store.save_run_result(alice,run,ids['run-only'],{'pending':True})
         with store.db:
             store.db.execute("INSERT INTO user_jobs(user_id,job_id,state,notes,updated_at) VALUES (?,?,'new',?,?)",(alice,ids['feedback-only'],'Private position note','2026-11-15'))

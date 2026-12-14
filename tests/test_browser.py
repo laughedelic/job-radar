@@ -79,18 +79,17 @@ def test_dashboard_browser_flow(browser_factory, browser_artifacts, platform,par
         assert page.get_by_label("Product anti-interests", exact=True).input_value() == "Gambling and advertising technology"
         reveal_navigation(page, "/connections").click()
         expect(page).to_have_url(origin + "/connections")
-        expect(page.get_by_role("heading", name="OpenRouter", exact=True)).to_be_visible()
-        page.locator("section").filter(has=page.get_by_role("heading", name="OpenRouter", exact=True)).get_by_label("API key", exact=True).fill("browser-openrouter-fake-key")
-        page.locator("section").filter(has=page.get_by_role("heading", name="OpenRouter", exact=True)).get_by_role("button", name="Save securely").click()
+        expect(page.get_by_role("heading", name="Anthropic", exact=True)).to_be_visible()
+        page.locator("section").filter(has=page.get_by_role("heading", name="Anthropic", exact=True)).get_by_label("API key", exact=True).fill("browser-anthropic-fake-key")
+        page.locator("section").filter(has=page.get_by_role("heading", name="Anthropic", exact=True)).get_by_role("button", name="Save securely").click()
         page.goto(origin + '/budget')
         expect(page.get_by_label('Run limit, USD')).to_be_visible()
         page.goto(origin + '/evaluation?section=ai')
-        page.get_by_label("Text model", exact=True).select_option("deepseek/deepseek-v4-flash-0731")
+        page.get_by_label("Text model", exact=True).select_option("claude-opus-5-5")
         page.locator('select[name="screening"]').select_option("llm")
         page.get_by_role('button', name='Save AI evaluation', exact=True).click()
-        glm_option = page.locator('select[name="openrouter_model"] option[value="z-ai/glm-5.3-flash"]')
-        expect(glm_option).to_have_attribute("disabled", "")
-        assert page.get_by_label("Text model", exact=True).input_value() == "deepseek/deepseek-v4-flash-0731"
+        expect(page.locator('select[name="ai_model"] option')).to_have_count(3)
+        assert page.get_by_label("Text model", exact=True).input_value() == "claude-opus-5-5"
         page.goto(origin + '/preferences/search')
         page.get_by_label("Fresh posting window, days", exact=True).fill("7")
         page.get_by_label("Posting age limit, days", exact=True).fill("90")
@@ -121,7 +120,7 @@ def test_dashboard_browser_flow(browser_factory, browser_artifacts, platform,par
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.set_viewport_size({"width": 1440, "height": 1000})
-        assert "browser-openrouter-fake-key" not in page.content()
+        assert "browser-anthropic-fake-key" not in page.content()
         reveal_navigation(page, "/").click()
         page.get_by_role("link", name="Senior Backend Engineer", exact=True).click()
         page.get_by_label("Private notes").fill("Ask about team ownership")
@@ -182,9 +181,9 @@ def test_dashboard_responsive_surfaces(browser_factory, browser_artifacts, platf
             record_result(store, alice, run_id, job, result, settings)
         with store.db:
             store.db.execute("UPDATE app_runs SET status='complete' WHERE id=?", (run_id,))
-            ledger = store.db.execute("INSERT INTO usage_ledger (user_id,run_id,provider,reserved_usd,charged_usd,status,created_at) VALUES (?,?,'openrouter:text:synthetic',.04,.009,'complete','2026-11-10')", (alice,run_id)).lastrowid
+            ledger = store.db.execute("INSERT INTO usage_ledger (user_id,run_id,provider,reserved_usd,charged_usd,status,created_at) VALUES (?,?,'anthropic:claude-sonnet-5-5',.04,.009,'complete','2026-11-10')", (alice,run_id)).lastrowid
         store.provider_diagnostic(alice,run_id,ledger,{'scope':'text','code':'answer_json','http_status':200,
-            'response_id':'gen-12345-'+'A'*100,'finish':'stop','content_chars':47})
+            'response_id':'msg_'+'A'*24,'finish':'end_turn','content_chars':47})
 
     directory = browser_artifacts
     directory.mkdir(exist_ok=True)

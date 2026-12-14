@@ -79,14 +79,14 @@ def test_current_summary_is_private_read_only_and_manual_errors_keep_the_draft_o
 
 
 def test_an_active_generated_plan_stays_active_after_profile_edits(platform,payload,monkeypatch):
-    import httpx
+    from anthropic_fakes import client as fake_client
     from job_radar.platform import search_suggestions as suggestions
     from job_radar.platform.security import Vault
     from job_radar.platform.run_execution import execute_run
     from test_search_suggestions import prepare,enqueue,response,source_factory
     db,key,alice,_=platform
     monkeypatch.setattr(suggestions,'FreehireClient',source_factory(payload,[]))
-    with Store(db) as store,httpx.Client(transport=httpx.MockTransport(lambda _:response())) as client:
+    with Store(db) as store,fake_client(lambda _:response()) as client:
         prepare(store,key,alice);ident=enqueue(store,alice)
         assert execute_run(store,Vault(key),store.claim(),client=client)=='complete'
         suggestions.apply(store,alice,ident)
@@ -182,7 +182,7 @@ def test_generation_unlocks_without_optional_fields_and_rechecks_server_admissio
     from job_radar.platform.security import Vault
     db, key, alice, bob = platform
     with Store(db) as store:
-        store.save_secret(alice, 'openrouter', 'synthetic-only', Vault(key))
+        store.save_secret(alice, 'anthropic', 'synthetic-only', Vault(key))
     with TestClient(create_app(db, key)) as client:
         csrf = sign_in(client)
         page = client.get('/searches/from-profile').text
@@ -210,7 +210,7 @@ def test_generation_unlocks_without_optional_fields_and_rechecks_server_admissio
 
 
 def test_checklist_compares_last_success_not_failed_or_selected_generation(platform, payload, monkeypatch):
-    import httpx
+    from anthropic_fakes import client as fake_client
     from job_radar.platform import cv, search_suggestions as suggestions
     from job_radar.platform.security import Vault
     from job_radar.platform.run_execution import execute_run
@@ -219,7 +219,7 @@ def test_checklist_compares_last_success_not_failed_or_selected_generation(platf
     with Store(db) as store, store.transaction():
         store.db.execute('UPDATE workspace_state SET search_initialized=0')
     monkeypatch.setattr(suggestions, 'FreehireClient', source_factory(payload, []))
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda _: response())) as transport:
+    with Store(db) as store, fake_client(lambda _: response()) as transport:
         prepare(store, key, alice)
         first = enqueue(store, alice)
         assert execute_run(store, Vault(key), store.claim(), client=transport) == 'complete'
@@ -288,7 +288,7 @@ def test_explicit_manual_save_and_preset_application_initialize_only_the_owner(p
 
 @pytest.mark.parametrize('ignored', [False, True])
 def test_identical_generated_plan_still_needs_explicit_first_use(platform, payload, monkeypatch, ignored):
-    import httpx
+    from anthropic_fakes import client as fake_client
     from job_radar.platform import search_suggestions as suggestions
     from job_radar.platform.security import Vault
     from job_radar.platform.run_execution import execute_run
@@ -297,7 +297,7 @@ def test_identical_generated_plan_still_needs_explicit_first_use(platform, paylo
     with Store(db) as store, store.transaction():
         store.db.execute('UPDATE workspace_state SET search_initialized=0')
     monkeypatch.setattr(suggestions, 'FreehireClient', source_factory(payload, [], ignored=ignored))
-    with Store(db) as store, httpx.Client(transport=httpx.MockTransport(lambda _: response())) as transport:
+    with Store(db) as store, fake_client(lambda _: response()) as transport:
         settings = prepare(store, key, alice)
         proposed = suggestions.compile_plan(suggestions.RolePlan.model_validate(plan()), settings)
         settings.searches = discovery.role_searches([q.search(settings.country) for q in proposed.searches])

@@ -1,9 +1,9 @@
   {% include '_search_customization.html' %}
   <div class="setup-generate">
-  <p id="generation-disclosure" class="small muted">Sends your CV, profile additions, search notes and collection preferences to OpenRouter using your key and AI budget. Review the draft before applying.</p>
+  <p id="generation-disclosure" class="small muted">Sends your CV, profile additions, search notes and collection preferences to the Anthropic API using your key and AI budget. Review the draft before applying.</p>
   <form action="/searches/suggestions" method="post" class="actions">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="intent" value="{{ suggestion_token }}"><input type="hidden" name="profile_hash" value="{{ suggestion_profile }}"><input type="hidden" name="plan_version" value="{{ plan_version }}">
-    <button class="button primary" aria-describedby="generation-disclosure generation-readiness" {{ 'disabled' if active_run or not customization.ready else '' }}>{{ 'Regenerate from profile' if suggestion else 'Generate from profile' }}</button><span class="small muted">GPT-6.2 Sol · Medium</span>
+    <button class="button primary" aria-describedby="generation-disclosure generation-readiness" {{ 'disabled' if active_run or not customization.ready else '' }}>{{ 'Regenerate from profile' if suggestion else 'Generate from profile' }}</button><span class="small muted">Claude Opus 5.5 · Medium effort</span>
   </form>
   <p id="generation-readiness" class="small muted">{% if active_run %}Finish or cancel your active run before generating.{% elif customization.profile_save_required %}<a href="/preferences/target-role">Save your profile to finish setup →</a>{% elif not customization.ready %}Complete the required items to unlock generation.{% else %}Ready to generate. Optional items can stay empty.{% endif %}</p>
   </div>

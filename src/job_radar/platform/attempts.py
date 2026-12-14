@@ -7,7 +7,9 @@ COOLDOWN_SECONDS = 24 * 60 * 60
 MAX_AUTOMATIC_ATTEMPTS = 3
 OUTPUT_COOLDOWN_SECONDS = 60 * 60
 MAX_RUN_RECOVERIES = 3
-MAX_RECOVERY_USD = .05
+# Claude reservations are conservative (full output allowance at list price),
+# so one Sonnet recovery reserves roughly $0.15 before settling far lower.
+MAX_RECOVERY_USD = .50
 RECOVERY_BUDGET_SHARE = .20
 
 
@@ -18,7 +20,7 @@ class RetryBlocked(Exception):
 def recoverable(diagnostic):
     return diagnostic.get('scope') == 'text' and (
         diagnostic.get('code') in {'answer_json', 'schema', 'empty_content'} or
-        diagnostic.get('code') == 'finish' and diagnostic.get('finish') == 'length')
+        diagnostic.get('code') == 'finish' and diagnostic.get('finish') == 'max_tokens')
 
 
 def recovery_reason(store, user_id, job_id, stage, key, run_id, parent):

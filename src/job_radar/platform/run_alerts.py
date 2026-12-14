@@ -1,15 +1,13 @@
 """Fixed, credential-free failure labels shared by web, email and Telegram."""
 
 MESSAGES = {
-    'openrouter_missing': 'Add an OpenRouter API key in Connectors before running AI evaluation.',
-    'openrouter_invalid': 'OpenRouter did not accept your API key. It may be invalid, disabled or expired. Replace it in Connectors.',
-    'openrouter_expired': 'Your OpenRouter API key has expired. Create a new key and replace it in Connectors.',
-    'openrouter_credit': 'OpenRouter cannot fund this request. Check your credit balance and API key spending limit, or choose a less expensive model.',
-    'openrouter_limit': 'Your OpenRouter spending limit is exhausted. Check the key or workspace budget and its reset date.',
-    'openrouter_rate': 'OpenRouter rate-limited this request. Wait before starting another run; no automatic paid retry was made.',
-    'openrouter_busy': 'OpenRouter temporarily blocked spending while other requests settle. Wait before starting another run.',
-    'openrouter_payment_rejected': 'OpenRouter rejected this request (HTTP 402) without confirming an exhausted balance or spending limit. Check the run details before trying again.',
-    'openrouter_forbidden': 'OpenRouter blocked this request. Check key permissions, workspace budgets and provider restrictions.',
+    'anthropic_missing': 'Add an Anthropic API key in Connectors before running AI evaluation.',
+    'anthropic_invalid': 'Anthropic did not accept your API key. It may be invalid, disabled or deleted. Replace it in Connectors.',
+    'anthropic_credit': 'Anthropic cannot fund this request. Check your credit balance in the Claude Console, or choose a less expensive model.',
+    'anthropic_limit': 'Your Anthropic workspace spend limit is reached. Raise it in the Claude Console or wait for it to reset.',
+    'anthropic_rate': 'Anthropic rate-limited this request. Wait before starting another run; no automatic paid retry was made.',
+    'anthropic_overloaded': 'Anthropic is temporarily overloaded. Wait a few minutes before starting another run; no automatic paid retry was made.',
+    'anthropic_forbidden': 'Anthropic blocked this request. Check the API key permissions and the workspace model access.',
     'provider_error': 'AI evaluation could not finish. Check Connectors and the run details before trying again.',
     'collection_error': 'Some vacancy searches failed. Collected positions are retained; review the run details.',
     'assessment_error': 'Some AI assessments need attention. Completed results are retained; review pending assessments and their recovery status.',
@@ -24,7 +22,7 @@ MESSAGES = {
 }
 
 
-NON_EMAIL_FAILURES = {'openrouter_busy', 'openrouter_payment_rejected', 'budget_reached'}
+NON_EMAIL_FAILURES = {'anthropic_overloaded', 'budget_reached'}
 
 
 def failure_code(progress):
@@ -35,7 +33,7 @@ def failure_code(progress):
 
 
 def action(code):
-    if code and code.startswith('openrouter_'):
+    if code and code.startswith('anthropic_'):
         return {'href': '/connections?section=keys', 'label': 'Connectors'}
     if code == 'budget_reached':
         return {'href': '/budget', 'label': 'Budget'}
@@ -64,32 +62,5 @@ def status_label(status, progress):
 
 
 def should_email(code):
-    """Suppress failure emails for transient or unconfirmed 402 responses."""
+    """Suppress failure emails for transient upstream overloads."""
     return code in MESSAGES and code not in NON_EMAIL_FAILURES
-
-
-def openrouter_failure(status, data=None):
-    """Interpret only documented codes/exact literals; never echo provider text."""
-    error = data.get('error') if isinstance(data, dict) else None
-    error = error if isinstance(error, dict) else {}
-    if status == 200 and type(error.get('code')) is int:
-        status = error['code']
-    metadata = error.get('metadata')
-    metadata = metadata if isinstance(metadata, dict) else {}
-    source = metadata.get('limit_source')
-    reason = metadata.get('reason')
-    if status in {402, 403} and (source in {'openrouter_key_limit', 'openrouter_guardrail_budget', 'openrouter_workspace_budget'} or reason == 'key_limit_exceeded'):
-        return 'openrouter_limit'
-    if status == 402:
-        if source == 'openrouter_in_flight_budget' or reason == 'in_flight_budget_exhausted':
-            return 'openrouter_busy'
-        if source == 'openrouter_credits' or reason in {'insufficient_credits', 'weight_exceeds_budget'}:
-            return 'openrouter_credit'
-        return 'openrouter_payment_rejected'
-    if status == 401:
-        return 'openrouter_expired' if error.get('message') == 'API key expired' else 'openrouter_invalid'
-    if status == 403:
-        return 'openrouter_forbidden'
-    if status == 429:
-        return 'openrouter_rate'
-    return 'provider_error'

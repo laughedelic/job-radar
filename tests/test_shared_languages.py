@@ -37,7 +37,7 @@ def test_languages_reach_generation_source_and_cv_aware_review_without_levels(ro
     settings=selected()
     draft=suggestions.compile_plan(plan(),settings)
     assert all(s.posting_languages==['de','en'] for s in draft.searches)
-    prompt=json.loads(suggestions.payload(settings)['messages'][1]['content'])
+    prompt=json.loads(suggestions.payload(settings)['messages'][0]['content'])
     assert prompt['collection_preferences']['working_languages']==['German','English']
     assert prompt['collection_preferences']['posting_languages']==['de','en']
     state=context(row,settings,cv_text='Languages: English, German. Python development.')

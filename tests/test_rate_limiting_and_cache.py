@@ -1,4 +1,4 @@
-"""Tests for Freehire shared query cache, global rate-limit gate, queue priority/deferral, schedule jitter/backpressure, and OpenRouter 429 resilience."""
+"""Tests for Freehire shared query cache, global rate-limit gate, queue priority/deferral, schedule jitter/backpressure, and Anthropic 429 resilience."""
 from __future__ import annotations
 
 import json
@@ -14,6 +14,7 @@ from job_radar.platform.models import Settings
 from job_radar.platform.run_execution import execute_run
 from job_radar.platform.security import Vault
 from job_radar.platform.store import Store
+from anthropic_fakes import client as fake_client, error, message
 from job_radar.storage.repository import now
 from job_radar.web.app import create_app
 
@@ -194,16 +195,16 @@ def test_queue_priority_schedule_jitter_and_backpressure(tmp_path):
         assert scheduling.tick(store, clock=1_800_000_000 + 90000) is None
 
 
-def test_openrouter_429_bounded_preflight_retry_and_systemic_cooldown(tmp_path, monkeypatch):
+def test_anthropic_429_bounded_preflight_retry_and_systemic_cooldown(tmp_path, monkeypatch):
     _, _, store, vault = _make_store(tmp_path)
     monkeypatch.setattr(evaluation, "sleep", lambda _: None)
     with store:
-        u1 = store.create_user("or1@example.com", "OpenRouterPass1!", False)
-        u2 = store.create_user("or2@example.com", "OpenRouterPass2!", False)
+        u1 = store.create_user("ai1@example.com", "AnthropicPass1!", False)
+        u2 = store.create_user("ai2@example.com", "AnthropicPass2!", False)
         for uid in (u1, u2):
             with store.transaction():
                 store.db.execute("UPDATE users SET approval_status='approved',email_verified_at=? WHERE id=?", (now(), uid))
-            store.save_secret(uid, "openrouter", f"sk-or-test-{uid}", vault)
+            store.save_secret(uid, "anthropic", f"sk-ant-test-{uid}", vault)
         settings = Settings(screening="llm", summaries=True)
         run1 = "or-run-1"
         with store.transaction():
@@ -219,24 +220,18 @@ def test_openrouter_429_bounded_preflight_retry_and_systemic_cooldown(tmp_path, 
             nonlocal attempts_seen
             attempts_seen += 1
             if attempts_seen == 1:
-                return httpx.Response(429, headers={"Retry-After": "2"}, json={"error": {"message": "rate limited"}})
-            return httpx.Response(
-                200,
-                json={
-                    "choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}],
-                    "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.0005},
-                },
-            )
+                return error(429, "rate_limit_error", headers={"Retry-After": "2"})
+            return message('{"ok": true}', input_tokens=100, output_tokens=20)
 
-        with httpx.Client(transport=httpx.MockTransport(transport_retry_ok)) as http_client:
+        with fake_client(transport_retry_ok) as http_client:
             ev = evaluation.Evaluator(store, vault, u1, run1, settings, client=http_client)
-            res = ev.request("text", {"model": settings.openrouter_model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100})
+            res = ev.request("text", {"model": settings.ai_model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100})
         assert attempts_seen == 2
-        assert res["choices"][0]["finish_reason"] == "stop"
+        assert res["stop_reason"] == "end_turn" and res["text"] == '{"ok": true}'
         assert store.db.execute("SELECT count(*) FROM usage_ledger").fetchone()[0] == 1
 
         # Single user's 429 does NOT trip systemic model cooldown; 2nd distinct user DOES!
-        model_provider = f"openrouter:{settings.openrouter_model}"
+        model_provider = f"anthropic:{settings.ai_model}"
         assert rate_limits.cooldown_remaining(store, model_provider) == 0.0
         wait = rate_limits.record_rate_limit(
             store, model_provider, retry_after=45, status_code=429,
@@ -247,10 +242,10 @@ def test_openrouter_429_bounded_preflight_retry_and_systemic_cooldown(tmp_path, 
 
         # Next user hitting that model raises SystemicRateLimitError BEFORE reserving budget
         before_ledger = store.db.execute("SELECT count(*) FROM usage_ledger").fetchone()[0]
-        with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200))) as http_client:
+        with fake_client(lambda req: pytest.fail("No request during a systemic cooldown")) as http_client:
             ev2 = evaluation.Evaluator(store, vault, u2, run1, settings, client=http_client)
             with pytest.raises(evaluation.SystemicRateLimitError):
-                ev2.request("text", {"model": settings.openrouter_model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100})
+                ev2.request("text", {"model": settings.ai_model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100})
         assert store.db.execute("SELECT count(*) FROM usage_ledger").fetchone()[0] == before_ledger
 
 

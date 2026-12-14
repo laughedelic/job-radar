@@ -29,7 +29,7 @@ def test_online_worker_does_not_imply_owner_setup_or_provider_readiness(empty_pl
     with Store(db) as store:
         with store.db:
             store.db.execute("INSERT INTO worker_state VALUES (1,?)", (time.time(),))
-        store.save_secret(bob, 'openrouter', 'bob-private-key', Vault(key))
+        store.save_secret(bob, 'anthropic', 'bob-private-key', Vault(key))
         scheduling.save(store, bob, True, 1)
         before = store.settings(alice).model_dump_json()
     with TestClient(create_app(db, key)) as client:
@@ -45,13 +45,13 @@ def test_online_worker_does_not_imply_owner_setup_or_provider_readiness(empty_pl
             assert '6 settings left.' in panel and 'Finish setup' in panel
             assert 'href="#overview-configuration-heading"' in panel
             assert '<h2 id="budget-heading">Budget</h2>' in budget
-            assert 'This month <strong>$0.000</strong> / $5.00' in budget
+            assert 'This month <strong>$0.000</strong> / $20.00' in budget
             assert 'href="/budget"' in budget and 'href="/runs?view=usage"' in budget
             assert client.get('/connections?section=schedule', follow_redirects=False).headers['location'] == '/schedule'
             assert client.get('/connections?section=queue', follow_redirects=False).headers['location'] == '/evaluation'
             assert client.get('/connections?section=ai', follow_redirects=False).headers['location'] == '/evaluation?section=ai'
             budget_page = client.get('/budget').text
-            assert '<h1>Budget.</h1>' in budget_page and 'This month <strong>$0.000</strong> / $5.00' in budget_page
+            assert '<h1>Budget.</h1>' in budget_page and 'This month <strong>$0.000</strong> / $20.00' in budget_page
             assert '<h1>Schedule.</h1>' in client.get('/schedule').text
             assert '<h1>Collection.</h1>' in client.get('/evaluation').text
             assert '<h1>AI evaluation.</h1>' in client.get('/evaluation?section=ai').text
@@ -97,7 +97,7 @@ def test_pipeline_states_follow_saved_choice_holds_and_owner_runs(platform, scen
             run_id = store.enqueue(alice, 'pipeline')
             if scenario == 'failure':
                 with store.db:
-                    store.db.execute("UPDATE app_runs SET status='failed',ended_at=?,progress_json=? WHERE id=?", (now(), json.dumps({'failure_code': 'openrouter_invalid'}), run_id))
+                    store.db.execute("UPDATE app_runs SET status='failed',ended_at=?,progress_json=? WHERE id=?", (now(), json.dumps({'failure_code': 'anthropic_invalid'}), run_id))
         if scenario == 'waiting':
             with store.db:
                 store.db.execute("UPDATE pipeline_schedules SET blocked_reason='settings' WHERE user_id=?", (alice,))
@@ -130,16 +130,16 @@ def test_pipeline_states_follow_saved_choice_holds_and_owner_runs(platform, scen
 def test_saved_key_is_not_claimed_checked_until_its_current_revision_has_a_valid_check(platform):
     db, key, alice, _ = platform
     with Store(db) as store:
-        store.save_secret(alice, 'openrouter', 'synthetic-key', Vault(key))
+        store.save_secret(alice, 'anthropic', 'synthetic-key', Vault(key))
         settings = store.settings(alice)
         def key_state():
             checklist = configuration_checklist(store, alice, settings)
-            return next(row['state'] for group in checklist['groups'] for row in group['rows'] if row['id'] == 'openrouter')
+            return next(row['state'] for group in checklist['groups'] for row in group['rows'] if row['id'] == 'anthropic')
         assert key_state() == 'Saved · not verified'
-        revision = store.secret_status(alice)['openrouter']
+        revision = store.secret_status(alice)['anthropic']
         with store.db:
-            store.db.execute("INSERT INTO connection_checks VALUES (?,'openrouter',?,'valid',?)", (alice, revision, now()))
+            store.db.execute("INSERT INTO connection_checks VALUES (?,'anthropic',?,'valid',?)", (alice, revision, now()))
         assert key_state() == 'Checked'
         with store.db:
-            store.db.execute("UPDATE user_secrets SET updated_at='new-key-revision' WHERE user_id=? AND kind='openrouter'", (alice,))
+            store.db.execute("UPDATE user_secrets SET updated_at='new-key-revision' WHERE user_id=? AND kind='anthropic'", (alice,))
         assert key_state() == 'Saved · not verified'

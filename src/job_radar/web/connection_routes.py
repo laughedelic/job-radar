@@ -6,7 +6,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse
 from job_radar.platform.bot import controller
 from job_radar.platform.models import Settings
-from job_radar.platform.providers import OPENROUTER_MODELS, OPENROUTER_JEV_MODELS, UNAVAILABLE_TEXT_MODELS
+from job_radar.platform.providers import EFFORT_LEVELS, SCREENING_MODELS, TEXT_MODELS
 from job_radar.platform.security import SECRET_KINDS, digest, is_safe_secret_value, is_valid_telegram_token
 from job_radar.platform import accounts, shared_telegram
 from job_radar.platform.store import Store
@@ -64,7 +64,7 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
 
     def draft_values(settings, draft, section):
         values = settings.model_dump()
-        allowed = {'openrouter_model', 'openrouter_jev_model', 'screening', 'summaries', 'auto_reject', 'run_budget', 'monthly_budget', 'max_jobs', 'collection_limit', 'redistribute_collection_quota', 'location_prefilter', 'reject_threshold', 'queue_fresh_days', 'queue_max_age_days', 'queue_backlog_percent', 'telegram_chat', 'telegram_command_user', 'telegram_enabled', 'telegram_commands_enabled', 'notification_min', 'notification_limit', 'notify_review', 'email_enabled'}
+        allowed = {'ai_model', 'screening_model', 'ai_effort', 'screening', 'summaries', 'auto_reject', 'run_budget', 'monthly_budget', 'max_jobs', 'collection_limit', 'redistribute_collection_quota', 'location_prefilter', 'reject_threshold', 'queue_fresh_days', 'queue_max_age_days', 'queue_backlog_percent', 'telegram_chat', 'telegram_command_user', 'telegram_enabled', 'telegram_commands_enabled', 'notification_min', 'notification_limit', 'notify_review', 'email_enabled'}
         for key in allowed:
             if key in draft:
                 values[key] = draft[key] == 'on' if isinstance(values[key], bool) else draft[key]
@@ -209,7 +209,7 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
         if section not in {'collection', 'ai'}:
             section = 'collection'
         values = draft_values(settings, getattr(request.state, 'safe_form', {}), section)
-        return render(request, "evaluation.html", settings=values, section=section, openrouter_models=OPENROUTER_MODELS, openrouter_jev_models=OPENROUTER_JEV_MODELS, unavailable_text_models=UNAVAILABLE_TEXT_MODELS)
+        return render(request, "evaluation.html", settings=values, section=section, text_models=TEXT_MODELS, screening_models=SCREENING_MODELS, effort_levels=EFFORT_LEVELS)
 
     @read_page("/budget")
     def budget_page(request: Request):
@@ -299,7 +299,7 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
     @app.post('/connections/check/{kind}')
     async def check_connection(request:Request,kind:str, data=Depends(forms.authenticated)):
         user=auth(request)
-        if kind not in {'openrouter','telegram'}:
+        if kind not in {'anthropic','telegram'}:
             raise HTTPException(404,'Connection not found')
         key = (user['id'], kind)
         if key in inflight_checks:
@@ -318,7 +318,7 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
             token,updated=await run_in_threadpool(load)
             if not token:
                 raise HTTPException(400,'Save your credential before checking it.')
-            result=await connection_api.check(kind,token,app.state.connection_transport)
+            result=await connection_api.check(kind,token,app.state.anthropic_transport if kind=='anthropic' else app.state.connection_transport)
             def save():
                 with Store(db_path) as store,store.transaction():
                     if store.secret_status(user['id']).get(kind)==updated:
@@ -448,8 +448,8 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
     def _save_settings_group(user, section, data):
         groups={
             'budget':{'run_budget','monthly_budget'},
-            'ai':{'screening','openrouter_model','openrouter_jev_model','summaries','auto_reject','run_budget','monthly_budget','max_jobs','reject_threshold'},
-            'evaluation_ai':{'screening','openrouter_model','openrouter_jev_model','summaries','auto_reject','reject_threshold'},
+            'ai':{'screening','ai_model','screening_model','ai_effort','summaries','auto_reject','run_budget','monthly_budget','max_jobs','reject_threshold'},
+            'evaluation_ai':{'screening','ai_model','screening_model','ai_effort','summaries','auto_reject','reject_threshold'},
             'queue':{'max_jobs','collection_limit','redistribute_collection_quota','location_prefilter','queue_backlog_percent'},
             'telegram':{'telegram_chat','telegram_command_user','telegram_commands_enabled'},
             'notifications':{'email_enabled','telegram_enabled','telegram_commands_enabled','notification_min','notification_limit','notify_review'},
@@ -543,7 +543,7 @@ def install(app, auth, db_path, forms, read_page, recent_auth, render, vault):
         if section == 'queue':
             return RedirectResponse('/evaluation?section=collection&saved=1', 303)
         if section == 'ai':
-            if any(k in data for k in ('run_budget', 'monthly_budget')) and not any(k in data for k in ('screening', 'openrouter_model', 'openrouter_jev_model', 'summaries', 'reject_threshold')):
+            if any(k in data for k in ('run_budget', 'monthly_budget')) and not any(k in data for k in ('screening', 'ai_model', 'screening_model', 'ai_effort', 'summaries', 'reject_threshold')):
                 return RedirectResponse('/budget?saved=1', 303)
             return RedirectResponse('/evaluation?section=ai&saved=1', 303)
         target_section=('notifications' if any(key in data for key in groups['notifications'] | groups['telegram']) else 'keys') if section=='all' else ('notifications' if section=='telegram' else section)

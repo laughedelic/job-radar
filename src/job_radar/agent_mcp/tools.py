@@ -291,7 +291,7 @@ def start_run(store, owner, args):
     if target is not None and mode != 'evaluate':
         raise ToolError('job_id is only valid with mode evaluate.')
     if mode in {'pipeline', 'evaluate'} and args.get('confirm_ai_spend') is not True:
-        raise ToolError('This run can spend OpenRouter credit within your budgets; repeat with confirm_ai_spend true after the user agrees.')
+        raise ToolError('This run can spend Anthropic API credit within your budgets; repeat with confirm_ai_spend true after the user agrees.')
     setup = store.db.execute('SELECT setup_complete FROM workspace_state WHERE user_id=?', (owner,)).fetchone()
     if setup and not setup[0]:
         raise ToolError('Finish setup on Overview before starting runs.')
@@ -411,7 +411,7 @@ TOOLS = {
     }),
     'start_run': (start_run, PAID, {
         'description': ('Queue a run: pipeline (collect new postings and evaluate them), collect (postings only, no AI) '
-                        'or evaluate (pending positions, or one job_id). pipeline and evaluate spend OpenRouter credit '
+                        'or evaluate (pending positions, or one job_id). pipeline and evaluate spend Anthropic API credit '
                         'within your run and monthly budgets, so ask the user first and pass confirm_ai_spend true. '
                         'Only one run can be active; follow it with get_usage.'),
         'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': ['mode'], 'properties': {

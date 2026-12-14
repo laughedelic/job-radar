@@ -19,9 +19,9 @@ DEFAULT_COOLDOWN_SECONDS = 60.0
 MAX_COOLDOWN_SECONDS = 600.0
 MAX_DEFERRALS = 3
 
-OPENROUTER_PREFLIGHT_RETRY_MAX_SECONDS = 15
-OPENROUTER_SYSTEMIC_WINDOW_SECONDS = 120
-OPENROUTER_SYSTEMIC_MIN_USERS = 2
+AI_PREFLIGHT_RETRY_MAX_SECONDS = 15
+AI_SYSTEMIC_WINDOW_SECONDS = 120
+AI_SYSTEMIC_MIN_USERS = 2
 
 
 def _has_table(db: sqlite3.Connection, name: str) -> bool:
@@ -171,9 +171,9 @@ def record_rate_limit(
         if systemic_only and _has_table(store.db, "provider_rate_events"):
             distinct = store.db.execute(
                 "SELECT count(DISTINCT COALESCE(user_hash, 'anon')) FROM provider_rate_events WHERE provider=? AND ts>=?",
-                (provider, stamp - OPENROUTER_SYSTEMIC_WINDOW_SECONDS),
+                (provider, stamp - AI_SYSTEMIC_WINDOW_SECONDS),
             ).fetchone()[0]
-            if distinct < OPENROUTER_SYSTEMIC_MIN_USERS:
+            if distinct < AI_SYSTEMIC_MIN_USERS:
                 return 0.0
         row = store.db.execute(
             "SELECT consecutive_429, cooldown_until FROM provider_rate_limits WHERE provider=?",

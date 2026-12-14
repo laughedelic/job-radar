@@ -300,7 +300,7 @@ def test_ai_mismatch_tab_triage_explanations_and_dormant_product_interest(platfo
                 Finding(criterion_id='technical_fit', value=8.5, confidence=0.9, evidence=['[p1] Stack'], reason='Strong stack fit.'),
                 Finding(criterion_id='product_interest', value=None, confidence=0, evidence=[], reason='Add your product interests in Preferences to enable this rating.'),
             ]
-            assessment = Assessment(findings=findings, summary='Backend role.', position_summary='Backend role.', product_caution=caution, provider='openrouter', model='openai/gpt-6-luna', stage='complete')
+            assessment = Assessment(findings=findings, summary='Backend role.', position_summary='Backend role.', product_caution=caution, provider='anthropic', model='openai/gpt-6-luna', stage='complete')
             save_evaluation(store, alice, job_row, evaluation_key(job_row, settings), assessment, settings)
 
     with TestClient(create_app(db, key)) as client:
